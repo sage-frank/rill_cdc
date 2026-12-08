@@ -1,0 +1,139 @@
+# rill_cdc
+
+用 Rust 编写的 MySQL binlog 实时 CDC（Change Data Capture）工具。从 MySQL 主库读取 ROW 格式 binlog，把行级变更与 DDL 事件以 JSONL 追加写入文件，支持断点续传、GTID 起点、全量快照衔接与 Prometheus 指标。
+
+## 特性
+
+- **实时增量捕获**：基于 `mysql-replication` 拉取 ROW binlog，按事务缓冲后整批落盘（`flush = "per_tx"`），保证事务内顺序。
+- **断点续传**：位点（binlog file + pos）与表结构元数据持久化到 `state/*.json`，进程被强杀后重启从上次位点继续，不重放、不丢失。
+- **GTID 支持**：`--from-gtid` / `[start] mode = "gtid"` 指定 GTID 集合起点，内部按区间合并（`uuid:1,2,3` → `uuid:1-3`）；同时记录 GTID 集合便于切换与校验。
+- **全量快照衔接**：`snapshot` 子命令以 keyset 分页导出存量数据（`FLUSH TABLES WITH READ LOCK` 取一致性位点），输出 `snapshot` 事件后由 `run` 从该位点接管增量。
+- **DDL 不阻断数据流**：DDL 以原始 SQL 输出（`op = "ddl"`），并触发元数据刷新，后续行事件按新表结构解码；刷新失败只告警跳过，进程不退出。
+- **确定性幂等键**：`dedup_key` 由 `source::table::pk`（DDL 为 `source::schema.ddl@file:pos`）生成，`event_id` 是 uuid v5 派生，保证同一条变更重复投递时可被下游幂等去重。
+- **韧性**：读超时/网络中断自动重连（指数退避）、binlog 被 purge 时启动期明确报错并给出修复建议、事务缓冲超限自动 spill 到磁盘。
+- **可观测**：可选 Prometheus 文本端点（`/metrics`），暴露事件数、按类型的计数、重连次数、跳过行数、当前位点与 lag。
+- **输出轮转**：按 `max_size_mb` 轮转 `events.jsonl`（Windows 下也安全，轮转前关闭句柄）。
+
+## 环境要求
+
+| 项 | 要求 |
+| --- | --- |
+| Rust | edition 2024，建议 rustc ≥ 1.85 |
+| MySQL | 5.7 / 8.0 |
+| binlog | `log_bin = ON`、`binlog_format = ROW`、`binlog_row_image = FULL` |
+| 账号权限 | `SELECT`、`REPLICATION SLAVE`、`REPLICATION CLIENT`、`RELOAD`（快照加锁需要） |
+| 主键 | 目标表需有**单列主键**，无主键或复合主键的表会被跳过并告警 |
+
+## 快速开始
+
+```bash
+# 1. 构建
+cargo build --release
+
+# 2. 配置数据库连接（走环境变量，避免密码进配置文件）
+#    Linux / macOS
+export RILLCDC_MYSQL_URL='mysql://user:pass@127.0.0.1:3306/your_db'
+#    Windows CMD
+set RILLCDC_MYSQL_URL=mysql://user:pass@127.0.0.1:3306/your_db
+#    Windows PowerShell
+$env:RILLCDC_MYSQL_URL="mysql://user:pass@127.0.0.1:3306/your_db"
+
+# 3. 上线前自检：binlog 配置、权限、表主键
+./target/release/rill_cdc preflight
+
+# 4. 全量快照（输出 snapshot 事件，并写入引导位点）
+./target/release/rill_cdc snapshot
+
+# 5. 增量消费
+./target/release/rill_cdc run
+```
+
+默认读 `config.toml`，可用 `-c/--config` 指定其他配置文件。
+
+## 命令
+
+| 命令 | 说明 |
+| --- | --- |
+| `preflight` | 校验 `log_bin`、`binlog_format = ROW`、`binlog_row_image`、账号权限，并列出将被跳过的表 |
+| `snapshot` | 导出存量数据到输出文件，记录一致的 binlog 位点作为增量起点 |
+| `run` | 增量消费 binlog，持续追加事件到输出文件 |
+| `run --from-pos binlog.000007:12345` | 从指定位点开始（覆盖配置与已存 state） |
+| `run --from-gtid <gtid_set>` | 从指定 GTID 集合开始（需源库 `gtid_mode = ON`） |
+| `run --reset-state` | 备份并删除 state/gtid/bootstrap 后重新决定起点（会重新生成 snapshot_id） |
+| `run --once` | 捕获到一个事务批次后退出，便于调试 |
+
+## 配置
+
+`config.toml` 主要字段：
+
+| 字段 | 说明 |
+| --- | --- |
+| `source_id` | 数据源标识，参与 `dedup_key` 生成，需稳定不变 |
+| `url_env` | 存放 MySQL DSN 的环境变量名（默认 `RILLCDC_MYSQL_URL`） |
+| `server_id` | 伪装从库的 server_id，同一源库上多个实例必须不同 |
+| `row_image` | `full`（推荐）/ `minimal`，需与源库 `binlog_row_image` 一致 |
+| `state_file` / `bootstrap_file` / `gtid_file` | 位点、快照引导、GTID 状态文件路径 |
+| `[selection] mode` | `all` / `include`，`include` 时用 `[[selection.tables]]` 指定表 |
+| `[output] file` | 输出 JSONL 路径；`flush` 支持 `per_tx` / `per_event` |
+| `[output] max_size_mb` | 单文件大小上限，超过后轮转 |
+| `[start] mode` | `saved` / `end` / `manual` / `gtid` |
+| `[runtime] read_timeout_secs` | 读超时，**必须大于 30**（crate 内置 30 秒心跳），默认 60 |
+| `[runtime] max_pending_events/bytes` | 单事务事件缓冲上限，超限 spill 到磁盘 |
+| `[metrics] enabled/listen` | 是否暴露 Prometheus 端点及监听地址 |
+
+## 输出格式
+
+每行一个 JSON 事件，`op` 取值为 `snapshot` / `insert` / `update` / `delete` / `ddl`：
+
+```json
+{"event_id":"1f3c881e-8731-51ae-88f1-8cf061b83f61","dedup_key":"demo:demo.t_region:2","version":"binlog.000007:483460","source_id":"demo","schema":"demo","table":"t_region","op":"delete","phase":"incremental","binlog_file":"binlog.000007","binlog_pos":483460,"gtid":null,"event_time":"2026-12-07T07:55:17+00:00","pk":2,"changed":["area_name","city"],"before":{...}}
+```
+
+字段语义、幂等键规则、`version` 比较算法、类型映射（ENUM/SET/BLOB/DECIMAL/TIMESTAMP）、下游落库建议与已知限制，见 **[DOWNSTREAM.md](DOWNSTREAM.md)**。
+
+## 指标
+
+`[metrics] enabled = true` 后访问 `http://127.0.0.1:9098/metrics`：
+
+- `rillcdc_events_total{op=...}` 按类型的事件计数
+- `rillcdc_reconnects_total` 重连次数
+- `rillcdc_rows_skipped_total` 因元数据缺失被跳过的行数
+- `rillcdc_checkpoint_info{file=...}` 当前位点文件
+- `rillcdc_lag_seconds` 距最近一次事件的时间差（渲染时动态计算）
+
+## 一致性保证
+
+- 事务内的多个行事件在同一批次写入，下游按 `binlog_file` + `binlog_pos` + `version` 有序消费即可保证单事务原子可见。
+- 语义为 **at-least-once**：重复运行 snapshot、或重连后重复投递同一事务，都会产生相同 `dedup_key` 的事件，需下游按 `dedup_key` + `version` 去重（详见 DOWNSTREAM.md 第 5、6 节）。
+
+## 已知限制
+
+- 表需单列主键；复合主键 / 无主键表被跳过（`preflight` 会列出）。
+- UPDATE 修改主键时，`dedup_key` 使用变更后的主键，下游按 `dedup_key` upsert 会残留旧主键行。
+- `TRUNCATE TABLE` 以 DDL 事件输出，不会自动清空下游镜像表。
+- `ALTER TABLE ... RENAME TO` 语法在新表元数据建立前的行事件会被跳过并计入 `rillcdc_rows_skipped_total`。
+- GTID 起点要求源库 `gtid_mode = ON`，否则 `--from-gtid` 直接报错退出。
+
+## 目录结构
+
+```
+src/
+  main.rs         CLI 入口、状态重置与位点校验
+  config.rs       配置解析与默认值
+  preflight.rs    上线前自检
+  snapshot.rs     全量快照（keyset 分页 + 一致性位点）
+  incremental.rs  增量主循环（binlog 拉取、事务缓冲、DDL 处理）
+  txn_buffer.rs   事务事件缓冲（内存 + spill）
+  ddl.rs          DDL 解析与元数据刷新决策
+  schema.rs       表结构/元数据、GTID 位点映射
+  temporal.rs     MySQL 时间类型解码（DATE/DATETIME2/TIMESTAMP2/TIME2）
+  checkpoint.rs   位点与元数据持久化
+  gtid.rs         GTID 集合合并
+  sink.rs         JSONL 输出与文件轮转
+  metrics.rs      Prometheus 指标
+  model.rs        事件模型与幂等键生成
+```
+
+## 许可
+
+尚未指定开源许可证。

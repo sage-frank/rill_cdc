@@ -1,0 +1,20 @@
+# Rust 构建产物
+/target
+**/*.rs.bk
+*.pdb
+
+# 运行时状态与数据（位点、GTID、快照引导、事件输出）
+/state
+/out
+
+# 备份文件、日志、本地密钥
+*.bak
+*.log
+.env
+.env.*
+
+# 编辑器 / 系统
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

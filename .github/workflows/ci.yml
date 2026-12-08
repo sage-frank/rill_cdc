@@ -14,6 +14,18 @@ env:
   # -D warnings 只在 clippy 步骤对自身代码生效。
 
 jobs:
+  version:
+    name: version / changelog
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # 校验需要历史与 tag：浅克隆下没有 v* tag，"版本必须前进"这条会失效。
+          fetch-depth: 0
+
+      - name: Check version consistency
+        run: bash scripts/check-version.sh
+
   check:
     name: fmt / clippy / test
     runs-on: ubuntu-latest

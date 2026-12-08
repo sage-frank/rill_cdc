@@ -1,6 +1,8 @@
 [package]
 name = "rill_cdc"
-version = "0.1.0"
+# 版本号是发布契约的一部分：改动代码必须同步升版本并写 CHANGELOG，
+# CI 的 version job 会拦截「改了代码但没升版本」的提交。规则见 docs/versioning.md。
+version = "0.2.0"
 edition = "2024"
 # edition 2024 的 let-chains 语法在 1.88 稳定，代码中大量使用（见 ddl/ 与 pipeline/）。
 rust-version = "1.88"

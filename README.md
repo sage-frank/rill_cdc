@@ -159,16 +159,35 @@ binlog，若不借此刷出事务缓冲，这批行事件会滞留到下一个 `
 - `ALTER TABLE ... RENAME TO` 语法在新表元数据建立前的行事件会被跳过并计入 `rill_cdc_rows_skipped_total`。
 - GTID 起点要求源库 `gtid_mode = ON`，否则 `--from-gtid` 直接报错退出。
 
+## 版本
+
+```bash
+$ rill_cdc -V
+rill_cdc 0.2.0 (1cb6d4a)
+```
+
+括号内是构建时的 git 短 SHA（工作区有未提交改动时带 `-dirty`），排查问题时先对这里。
+
+**任何代码改动都必须升版本并写 CHANGELOG**：CI 的 `version` job 会在检测到 `src/`、
+`tests/`、`build.rs`、`Cargo.toml`、`Cargo.lock` 有变更而 `version` 未前进时失败。
+`0.x` 阶段不兼容变更升 MINOR，纯修复升 PATCH；发版打 `vX.Y.Z` tag。
+完整规则、发版流程与 `1.0` 门槛清单见 **[docs/versioning.md](docs/versioning.md)**。
+
 ## 目录结构
 
 ```text
 rill_cdc/
 ├── Cargo.toml                   依赖与 [lints] 策略（unsafe_code = forbid）
+├── build.rs                     构建期注入 git SHA，供 --version 追溯提交
 ├── rust-toolchain.toml          固定 stable + rustfmt/clippy 组件
 ├── config.example.toml          配置模板；真实 config.toml 已被 .gitignore 忽略
-├── .github/workflows/ci.yml     fmt --check + clippy -D warnings + test
+├── CHANGELOG.md                 版本变更记录（发版时与 Cargo.toml 版本必须一致）
+├── .github/workflows/ci.yml     version 校验 + fmt --check + clippy -D warnings + test
+├── scripts/check-version.sh     版本/CHANGELOG/tag 一致性校验，本地与 CI 共用
 ├── README.md
-├── docs/downstream.md           下游消费对接文档
+├── docs/
+│     downstream.md              下游消费对接文档
+│     versioning.md              版本策略与 1.0 门槛清单
 ├── tests/                       集成测试（只依赖公开 API）
 └── src/
       main.rs            可执行入口（仅调用 cli::run，便于 tests/ 覆盖内部模块）

@@ -13,8 +13,18 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tracing_subscriber::EnvFilter;
 
+/// `--version` 的完整信息：语义版本 + 构建时所在提交。
+///
+/// SHA 由 `build.rs` 注入，缺失时回落为 `unknown`（例如从源码包构建）。
+const VERSION: &str = concat!(
+    env!("CARGO_PKG_VERSION"),
+    " (",
+    env!("RILL_CDC_BUILD_SHA"),
+    ")"
+);
+
 #[derive(Debug, Parser)]
-#[command(name = "rill_cdc", version, about = "Rust MySQL CDC tool")]
+#[command(name = "rill_cdc", version = VERSION, about = "Rust MySQL CDC tool")]
 struct Args {
     #[arg(short, long, default_value = "config.toml")]
     config: PathBuf,

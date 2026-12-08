@@ -118,8 +118,8 @@ impl Metrics {
     pub fn render(&self) -> String {
         let c = &self.counters;
         let mut out = String::new();
-        out.push_str("# HELP rillcdc_events_total Events written by operation\n");
-        out.push_str("# TYPE rillcdc_events_total counter\n");
+        out.push_str("# HELP rill_cdc_events_total Events written by operation\n");
+        out.push_str("# TYPE rill_cdc_events_total counter\n");
         for (op, value) in [
             ("insert", c.events_insert.load(Ordering::Relaxed)),
             ("update", c.events_update.load(Ordering::Relaxed)),
@@ -127,30 +127,30 @@ impl Metrics {
             ("ddl", c.events_ddl.load(Ordering::Relaxed)),
             ("snapshot", c.events_snapshot.load(Ordering::Relaxed)),
         ] {
-            out.push_str(&format!("rillcdc_events_total{{op=\"{op}\"}} {value}\n"));
+            out.push_str(&format!("rill_cdc_events_total{{op=\"{op}\"}} {value}\n"));
         }
         out.push_str(&Self::counter_line(
-            "rillcdc_ddl_total",
+            "rill_cdc_ddl_total",
             "DDL events emitted",
             c.ddl_total.load(Ordering::Relaxed),
         ));
         out.push_str(&Self::counter_line(
-            "rillcdc_reconnects_total",
+            "rill_cdc_reconnects_total",
             "Binlog stream reconnects",
             c.reconnects_total.load(Ordering::Relaxed),
         ));
         out.push_str(&Self::counter_line(
-            "rillcdc_errors_total",
+            "rill_cdc_errors_total",
             "Recoverable errors",
             c.errors_total.load(Ordering::Relaxed),
         ));
         out.push_str(&Self::counter_line(
-            "rillcdc_big_tx_spills_total",
+            "rill_cdc_big_tx_spills_total",
             "Large transactions spilled to disk",
             c.big_tx_spills_total.load(Ordering::Relaxed),
         ));
         out.push_str(&Self::counter_line(
-            "rillcdc_rows_skipped_total",
+            "rill_cdc_rows_skipped_total",
             "Row events skipped because table metadata was missing (data gap)",
             c.rows_skipped_total.load(Ordering::Relaxed),
         ));
@@ -161,19 +161,19 @@ impl Metrics {
             .map(|g| g.clone())
             .unwrap_or_default();
         out.push_str(&format!(
-            "# HELP rillcdc_checkpoint_position Current binlog position\n\
-             # TYPE rillcdc_checkpoint_position gauge\n\
-             rillcdc_checkpoint_position{{file=\"{file}\"}} {}\n",
+            "# HELP rill_cdc_checkpoint_position Current binlog position\n\
+             # TYPE rill_cdc_checkpoint_position gauge\n\
+             rill_cdc_checkpoint_position{{file=\"{file}\"}} {}\n",
             c.checkpoint_pos.load(Ordering::Relaxed)
         ));
         // lag 在 scrape 时按当前时间动态计算，空闲期间持续增长，可正确触发告警。
         out.push_str(&Self::gauge_line(
-            "rillcdc_checkpoint_lag_seconds",
+            "rill_cdc_checkpoint_lag_seconds",
             "Seconds between last event time and now (computed at scrape time)",
             self.current_lag_seconds(),
         ));
         out.push_str(&Self::gauge_line(
-            "rillcdc_last_event_timestamp_seconds",
+            "rill_cdc_last_event_timestamp_seconds",
             "Unix timestamp of the last event",
             c.last_event_ts.load(Ordering::Relaxed),
         ));
@@ -239,12 +239,12 @@ mod tests {
         metrics.set_checkpoint("binlog.000001", 12345);
         metrics.set_last_event(1_700_000_000);
         let text = metrics.render();
-        assert!(text.contains("rillcdc_events_total{op=\"insert\"} 1"));
-        assert!(text.contains("rillcdc_events_total{op=\"ddl\"} 1"));
-        assert!(text.contains("rillcdc_ddl_total 1"));
-        assert!(text.contains("rillcdc_reconnects_total 1"));
-        assert!(text.contains("rillcdc_big_tx_spills_total 1"));
-        assert!(text.contains("rillcdc_checkpoint_position{file=\"binlog.000001\"} 12345"));
+        assert!(text.contains("rill_cdc_events_total{op=\"insert\"} 1"));
+        assert!(text.contains("rill_cdc_events_total{op=\"ddl\"} 1"));
+        assert!(text.contains("rill_cdc_ddl_total 1"));
+        assert!(text.contains("rill_cdc_reconnects_total 1"));
+        assert!(text.contains("rill_cdc_big_tx_spills_total 1"));
+        assert!(text.contains("rill_cdc_checkpoint_position{file=\"binlog.000001\"} 12345"));
     }
 
     #[test]

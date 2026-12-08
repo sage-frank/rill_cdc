@@ -43,7 +43,7 @@ pub(crate) fn purged_position_error(
     anyhow::anyhow!(
         "checkpoint binlog {file}:{pos} is no longer available (purged or rotated): {cause}. \
          The CDC worker has stopped to avoid an infinite reconnect loop. \
-         Re-run `rillcdc snapshot` to rebuild from a full snapshot, \
+         Re-run `rill_cdc snapshot` to rebuild from a full snapshot, \
          or pass `--from-pos <file>:<pos>` with a known valid position."
     )
 }

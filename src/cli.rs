@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Debug, Parser)]
-#[command(name = "rillcdc", version, about = "Rust MySQL CDC tool")]
+#[command(name = "rill_cdc", version, about = "Rust MySQL CDC tool")]
 struct Args {
     #[arg(short, long, default_value = "config.toml")]
     config: PathBuf,
@@ -204,7 +204,7 @@ pub async fn run() -> Result<()> {
             } else {
                 crate::state::load_state(&config.state_file)?.ok_or_else(|| {
                     anyhow::anyhow!(
-                        "no checkpoint found; run `rillcdc snapshot` or pass --from-pos"
+                        "no checkpoint found; run `rill_cdc snapshot` or pass --from-pos"
                     )
                 })?
             };

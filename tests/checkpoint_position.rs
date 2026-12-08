@@ -22,7 +22,7 @@ fn rejects_purged_binlog() {
     let err = check_position(&logs(), "binlog.000005", 100).unwrap_err();
     let msg = err.to_string();
     assert!(msg.contains("no longer available"));
-    assert!(msg.contains("rillcdc snapshot"));
+    assert!(msg.contains("rill_cdc snapshot"));
 }
 
 #[test]

@@ -52,6 +52,14 @@ pub fn version_of(file: &str, pos: u64) -> String {
     format!("{file}:{pos}")
 }
 
+/// `event_id` 的 UUID v5 命名空间前缀。
+///
+/// **不要改成 `rill_cdc-v1`**：这个字符串参与 uuid v5 的哈希输入，是 `event_id`
+/// 与快照去重键的实际取值来源。一旦改动，同一条变更会生成新的 `event_id`，
+/// 已经落地的下游数据无法与重放数据对齐，等价于破坏 at-least-once 的幂等契约。
+/// 命名风格不一致是刻意保留的历史值，不是笔误。
+const EVENT_ID_NAMESPACE: &str = "rillcdc-v1";
+
 pub fn row_event_id(
     source_id: &str,
     phase: &str,
@@ -61,12 +69,13 @@ pub fn row_event_id(
     op: &str,
     pk: &str,
 ) -> String {
-    let input = format!("rillcdc-v1|{source_id}|{phase}|{file}|{pos}|{row_seq}|{op}|{pk}");
+    let input =
+        format!("{EVENT_ID_NAMESPACE}|{source_id}|{phase}|{file}|{pos}|{row_seq}|{op}|{pk}");
     Uuid::new_v5(&Uuid::NAMESPACE_URL, input.as_bytes()).to_string()
 }
 
 pub fn ddl_event_id(source_id: &str, file: &str, pos: u64, sql: &str) -> String {
-    let input = format!("rillcdc-v1|{source_id}|ddl|{file}|{pos}|{sql}");
+    let input = format!("{EVENT_ID_NAMESPACE}|{source_id}|ddl|{file}|{pos}|{sql}");
     Uuid::new_v5(&Uuid::NAMESPACE_URL, input.as_bytes()).to_string()
 }
 
@@ -77,7 +86,8 @@ pub fn snapshot_event_id(
     table: &str,
     pk: &str,
 ) -> String {
-    let input = format!("rillcdc-v1|{source_id}|snapshot|{snapshot_id}|{schema}|{table}|{pk}");
+    let input =
+        format!("{EVENT_ID_NAMESPACE}|{source_id}|snapshot|{snapshot_id}|{schema}|{table}|{pk}");
     Uuid::new_v5(&Uuid::NAMESPACE_URL, input.as_bytes()).to_string()
 }
 

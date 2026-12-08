@@ -129,7 +129,7 @@ pub fn check_position(logs: &[(String, u64)], file: &str, pos: u64) -> Result<()
         .ok_or_else(|| {
             anyhow::anyhow!(
                 "checkpoint binlog {file} is no longer available (purged or rotated); \
-                 available binlogs: {:?}. Re-run `rillcdc snapshot` to rebuild from a full snapshot, \
+                 available binlogs: {:?}. Re-run `rill_cdc snapshot` to rebuild from a full snapshot, \
                  or pass `--from-pos` to start from a known position.",
                 available
             )
@@ -137,7 +137,7 @@ pub fn check_position(logs: &[(String, u64)], file: &str, pos: u64) -> Result<()
     if pos > size {
         bail!(
             "checkpoint position {pos} is beyond binlog {file} size {size}; \
-             the checkpoint may be corrupt. Re-run `rillcdc snapshot` or pass `--from-pos`."
+             the checkpoint may be corrupt. Re-run `rill_cdc snapshot` or pass `--from-pos`."
         );
     }
     Ok(())

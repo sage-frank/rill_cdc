@@ -24,7 +24,7 @@
 
 | 字段 | 类型 | 含义 |
 |---|---|---|
-| `event_id` | string | UUID v5 确定性 ID。同一逻辑事件重放时不变，可作精确去重键（见 §5 注意事项） |
+| `event_id` | string | UUID v5 确定性 ID。命名空间字符串固定为 `rillcdc-v1`（与程序名 `rill_cdc` 拼写不同是刻意保留的历史值，**改动会使全部 ID 变化**）。同一逻辑事件重放时不变，可作精确去重键（见 §5 注意事项） |
 | `dedup_key` | string | 业务幂等键。**行事件与快照共用格式**，DDL 格式不同（见 §5） |
 | `version` | string | 版本戳，格式 `"<binlog_file>:<pos>"`，如 `binlog.000007:483460`。**越大越新**，用于覆盖判断（见 §6） |
 | `source_id` | string | 来源标识，来自配置 `source_id`（当前为 `demo`）。多源接入时用于隔离 |
@@ -236,7 +236,7 @@ for line in tail -f out/events.jsonl [+ 归档文件]:
 | 无单列主键的表被跳过 | 无法生成稳定 `dedup_key`。当前跳过的表：`t_combine_map`（无主键）、`t_role_api_permissions`、`t_role_menus`、`t_role_permissions`、`t_user_roles`（复合主键）。需要同步请给它们加单列主键 |
 | `UPDATE` 修改了主键 | `dedup_key` 取 `after` 的新主键，下游按 dedup_key upsert 时**旧主键那行不会自动删除**。建议业务不要更新主键；若必须，下游需用 `before.pk` 额外删除旧行 |
 | `TRUNCATE TABLE` | 输出 `ddl_type="truncate_table"` 的 DDL，但不会生成逐行 delete。下游需识别该 ddl_type 并清空对应镜像表 |
-| 表元数据缺失 | 该表行事件会被跳过（计 `rillcdc_rows_skipped_total`）并打 WARN。典型于 DDL 刷新失败，需重跑 snapshot 或修正表结构 |
+| 表元数据缺失 | 该表行事件会被跳过（计 `rill_cdc_rows_skipped_total`）并打 WARN。典型于 DDL 刷新失败，需重跑 snapshot 或修正表结构 |
 | `binlog_row_image` | 配置要求 FULL。MINIMAL 模式下 `before` / `after` 只含变更列或主键，下游不能假设整行完整 |
 | 非事务表 | `include_non_transactional=false`，MyISAM 等非事务引擎变更不保证捕获 |
 | GTID | 当前源库未开启，`gtid` 均为 null；开启后事件自动携带 |

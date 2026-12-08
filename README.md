@@ -99,11 +99,11 @@ $env:RILLCDC_MYSQL_URL="mysql://user:pass@127.0.0.1:3306/your_db"
 
 `[metrics] enabled = true` 后访问 `http://127.0.0.1:9098/metrics`：
 
-- `rillcdc_events_total{op=...}` 按类型的事件计数
-- `rillcdc_reconnects_total` 重连次数
-- `rillcdc_rows_skipped_total` 因元数据缺失被跳过的行数
-- `rillcdc_checkpoint_info{file=...}` 当前位点文件
-- `rillcdc_lag_seconds` 距最近一次事件的时间差（渲染时动态计算）
+- `rill_cdc_events_total{op=...}` 按类型的事件计数
+- `rill_cdc_reconnects_total` 重连次数
+- `rill_cdc_rows_skipped_total` 因元数据缺失被跳过的行数
+- `rill_cdc_checkpoint_info{file=...}` 当前位点文件
+- `rill_cdc_lag_seconds` 距最近一次事件的时间差（渲染时动态计算）
 
 ## 一致性保证
 
@@ -115,7 +115,7 @@ $env:RILLCDC_MYSQL_URL="mysql://user:pass@127.0.0.1:3306/your_db"
 - 表需单列主键；复合主键 / 无主键表被跳过（`preflight` 会列出）。
 - UPDATE 修改主键时，`dedup_key` 使用变更后的主键，下游按 `dedup_key` upsert 会残留旧主键行。
 - `TRUNCATE TABLE` 以 DDL 事件输出，不会自动清空下游镜像表。
-- `ALTER TABLE ... RENAME TO` 语法在新表元数据建立前的行事件会被跳过并计入 `rillcdc_rows_skipped_total`。
+- `ALTER TABLE ... RENAME TO` 语法在新表元数据建立前的行事件会被跳过并计入 `rill_cdc_rows_skipped_total`。
 - GTID 起点要求源库 `gtid_mode = ON`，否则 `--from-gtid` 直接报错退出。
 
 ## 目录结构

@@ -77,7 +77,7 @@ impl TxnBuffer {
         std::fs::create_dir_all(&self.spill_dir)
             .with_context(|| format!("create spill directory {}", self.spill_dir.display()))?;
         let path = self.spill_dir.join(format!(
-            "rillcdc-txn-{}-{}.jsonl",
+            "rill_cdc-txn-{}-{}.jsonl",
             std::process::id(),
             uuid::Uuid::new_v4()
         ));

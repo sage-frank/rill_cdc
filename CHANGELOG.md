@@ -8,6 +8,36 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-08
+
+支持复合主键。这是**破坏性变更**：`pk` 字段与 `dedup_key` 的形态变了，升级需重新快照并
+通知下游调整解析。
+
+### 破坏性变更
+
+- **`pk` 由标量改为对象**：`"pk": 1` → `"pk": {"id": 1}`；复合主键为
+  `"pk": {"role_id": 9, "menu_id": 99}`。统一成对象后下游不必按主键列数分支。
+- **`dedup_key` 格式变化**：`demo:demo.t_order:1` → `demo:demo.t_order:id=1`。
+  主键部分按键名排序拼接（分隔符 U+001F），因此与 DDL 里的书写顺序无关。
+- **`event_id` 随之变化**：uuid v5 的输入包含主键串，所有历史事件 ID 都会不同。
+- 状态文件换了类型（`mysql_canal::State` → 自有 `BinlogState`），字段形状一致，
+  旧文件可直接读；但**不再执行**上游「每表恰好一个非空主键」的校验。
+
+### 新增
+
+- **复合主键**：主键列顺序取自 `information_schema.STATISTICS.SEQ_IN_INDEX`，
+  行解码按该顺序组装 `pk` 对象；缺失任一主键列直接报错，不写出无法去重的事件。
+- **快照多列 keyset 分页**：单列退化为 `c > ?`，多列用行构造器 `(a,b) > (?,?)`，
+  两种写法都能命中索引；游标按主键顺序存成 JSON 数组，续传用同一条路径。
+- 无主键表仍然拒绝，错误信息改为 `has no primary key`（此前报「必须恰好一个主键列」，
+  对无主键表是误导）。
+
+### 验证
+
+- 单测新增：主键串与键书写顺序无关、单列主键也是对象形态。
+- `scripts/e2e.sh` 增加复合主键断言：`t_composite` 不再被 preflight 跳过，
+  增量事件 `pk={"menu_id":99,"role_id":9}`、`dedup_key` 含两列，端到端通过。
+
 ## [0.3.0] - 2026-12-08
 
 补齐三项生产环境必需能力：加密连接、快照断点续传、输出磁盘写满。均为向后兼容的新增，
@@ -114,7 +144,8 @@
   事务缓冲超限自动 spill 到磁盘。
 - Prometheus 文本端点（`/metrics`）与 `events.jsonl` 按大小轮转。
 
-[Unreleased]: https://github.com/sage-frank/rill_cdc/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/sage-frank/rill_cdc/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/sage-frank/rill_cdc/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/sage-frank/rill_cdc/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/sage-frank/rill_cdc/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/sage-frank/rill_cdc/releases/tag/v0.1.0

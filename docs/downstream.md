@@ -62,12 +62,24 @@
 
 ## 3. 事件类型与样例
 
+### 3.0 主键的表示方式
+
+`pk` 统一是「列名 → 值」的对象，单列主键也是对象（`{"id":1}`），下游不需要按主键列数分支：
+
+```json
+{"op":"insert","pk":{"id":1}}
+{"op":"insert","pk":{"role_id":9,"menu_id":99}}     // 复合主键
+```
+
+`dedup_key` 由主键对象按键名排序后拼接，格式 `source_id:schema.table:col=val␟col=val`，
+因此与主键在 DDL 里的书写顺序无关，重启或重新快照后保持稳定。
+
 ### 3.1 全量快照 snapshot
 
 一致快照阶段产生，水位（`watermark`）保存在 `state/demo-bootstrap.json`。每行一条。
 
 ```json
-{"event_id":"f607b066-...","dedup_key":"demo:demo.t_task:1","version":"binlog.000007:85265","source_id":"demo","schema":"demo","table":"t_task","op":"snapshot","phase":"snapshot","binlog_file":"binlog.000007","binlog_pos":85265,"gtid":null,"event_time":"2026-12-07T07:34:46+00:00","pk":1,"after":{"id":1,"name":"..."}}
+{"event_id":"f607b066-...","dedup_key":"demo:demo.t_task:id=1","version":"binlog.000007:85265","source_id":"demo","schema":"demo","table":"t_task","op":"snapshot","phase":"snapshot","binlog_file":"binlog.000007","binlog_pos":85265,"gtid":null,"event_time":"2026-12-07T07:34:46+00:00","pk":{"id":1},"after":{"id":1,"name":"..."}}
 ```
 
 要点：`after` 是整行；没有 `before` / `changed`；`version` 是快照水位，全表相同。
@@ -75,15 +87,15 @@
 ### 3.2 行事件 insert / update / delete
 
 ```json
-{"event_id":"62499078-8bb1-573d-be37-5eaa5931d116","dedup_key":"demo:demo.t_whitelist:1","version":"binlog.000007:484159","source_id":"demo","schema":"demo","table":"t_whitelist","op":"insert","phase":"incremental","binlog_file":"binlog.000007","binlog_pos":484159,"gtid":null,"event_time":"2026-12-07T07:56:24+00:00","pk":1,"changed":["created_at","id","remark","segment","updated_at"],"after":{"created_at":"2026-12-07 15:56:24","id":1,"remark":"255.255.255.0","segment":"192.168.1.0/24","updated_at":"2026-12-07 15:56:24"}}
+{"event_id":"62499078-8bb1-573d-be37-5eaa5931d116","dedup_key":"demo:demo.t_whitelist:id=1","version":"binlog.000007:484159","source_id":"demo","schema":"demo","table":"t_whitelist","op":"insert","phase":"incremental","binlog_file":"binlog.000007","binlog_pos":484159,"gtid":null,"event_time":"2026-12-07T07:56:24+00:00","pk":{"id":1},"changed":["created_at","id","remark","segment","updated_at"],"after":{"created_at":"2026-12-07 15:56:24","id":1,"remark":"255.255.255.0","segment":"192.168.1.0/24","updated_at":"2026-12-07 15:56:24"}}
 ```
 
 ```json
-{"event_id":"8b677d56-4d34-5f00-9a20-78cb4db2c5ed","dedup_key":"demo:demo.t_whitelist:1","version":"binlog.000007:486898","source_id":"demo","schema":"demo","table":"t_whitelist","op":"update","phase":"incremental","binlog_file":"binlog.000007","binlog_pos":486898,"gtid":null,"event_time":"2026-12-07T08:03:29+00:00","pk":1,"changed":["segment","updated_at"],"before":{"created_at":"2026-12-07 15:56:24","id":1,"remark":"255.255.255.0","segment":"192.168.1.0/24","updated_at":"2026-12-07 15:56:24"},"after":{"created_at":"2026-12-07 15:56:24","id":1,"remark":"255.255.255.0","segment":"192.168.0.0/16","updated_at":"2026-12-07 16:03:29"}}
+{"event_id":"8b677d56-4d34-5f00-9a20-78cb4db2c5ed","dedup_key":"demo:demo.t_whitelist:id=1","version":"binlog.000007:486898","source_id":"demo","schema":"demo","table":"t_whitelist","op":"update","phase":"incremental","binlog_file":"binlog.000007","binlog_pos":486898,"gtid":null,"event_time":"2026-12-07T08:03:29+00:00","pk":{"id":1},"changed":["segment","updated_at"],"before":{"created_at":"2026-12-07 15:56:24","id":1,"remark":"255.255.255.0","segment":"192.168.1.0/24","updated_at":"2026-12-07 15:56:24"},"after":{"created_at":"2026-12-07 15:56:24","id":1,"remark":"255.255.255.0","segment":"192.168.0.0/16","updated_at":"2026-12-07 16:03:29"}}
 ```
 
 ```json
-{"event_id":"1f3c881e-8731-51ae-88f1-8cf061b83f61","dedup_key":"demo:demo.t_region:2","version":"binlog.000007:483460","source_id":"demo","schema":"demo","table":"t_region","op":"delete","phase":"incremental","binlog_file":"binlog.000007","binlog_pos":483460,"gtid":null,"event_time":"2026-12-07T07:55:17+00:00","pk":2,"changed":["area_name","city","country","created_at","id","latitude","longitude","province","segment","updated_at"],"before":{"area_name":"东城区","city":"北京","country":"中国","created_at":"2026-11-11 16:36:20","id":2,"latitude":null,"longitude":null,"province":"北京","segment":"192.168.17.0/24","updated_at":"2026-11-11 16:36:20"}}
+{"event_id":"1f3c881e-8731-51ae-88f1-8cf061b83f61","dedup_key":"demo:demo.t_region:id=2","version":"binlog.000007:483460","source_id":"demo","schema":"demo","table":"t_region","op":"delete","phase":"incremental","binlog_file":"binlog.000007","binlog_pos":483460,"gtid":null,"event_time":"2026-12-07T07:55:17+00:00","pk":{"id":2},"changed":["area_name","city","country","created_at","id","latitude","longitude","province","segment","updated_at"],"before":{"area_name":"东城区","city":"北京","country":"中国","created_at":"2026-11-11 16:36:20","id":2,"latitude":null,"longitude":null,"province":"北京","segment":"192.168.17.0/24","updated_at":"2026-11-11 16:36:20"}}
 ```
 
 要点：同一主键的 insert / update / delete / snapshot **共享同一个 `dedup_key`**；`event_id` 每次都不同（含位点 + 行序号）。
@@ -91,7 +103,7 @@
 ### 3.3 DDL
 
 ```json
-{"event_id":"7f3228bb-1d93-5b4e-944b-7ff74740ac06","dedup_key":"demo::demo.ddl@binlog.000007:489963","version":"binlog.000007:489963","source_id":"demo","schema":"demo","table":"t_temp","op":"ddl","phase":"incremental","binlog_file":"binlog.000007","binlog_pos":489963,"gtid":null,"event_time":"2026-12-07T08:08:26+00:00","ddl_type":"alter_table","raw_sql":"alter table t_temp \r\nadd column addr varchar(100) default '' after age"}
+{"event_id":"7f3228bb-1d93-5b4e-944b-7ff74740ac06","dedup_key":"demo::demo.ddl@binlog.000007:id=489963","version":"binlog.000007:489963","source_id":"demo","schema":"demo","table":"t_temp","op":"ddl","phase":"incremental","binlog_file":"binlog.000007","binlog_pos":489963,"gtid":null,"event_time":"2026-12-07T08:08:26+00:00","ddl_type":"alter_table","raw_sql":"alter table t_temp \r\nadd column addr varchar(100) default '' after age"}
 ```
 
 要点：`raw_sql` 保留原始文本（含 `\r\n`、原始大小写），不是规范化 SQL；非 UTF-8 时改用 `raw_sql_base64` + `encoding`。DDL 的 `dedup_key` 带位点，**每条都唯一**。
@@ -102,9 +114,9 @@
 一个 `BEGIN; insert×2; update; COMMIT;` 的事务输出如下（只保留关键字段）：
 
 ```json
-{"op":"insert","pk":1,"binlog_pos":647410,"txn_id":"pos:binlog.000007:647273","txn_seq":0,"txn_size":3}
-{"op":"insert","pk":2,"binlog_pos":647545,"txn_id":"pos:binlog.000007:647273","txn_seq":1,"txn_size":3}
-{"op":"update","pk":2,"binlog_pos":647624,"txn_id":"pos:binlog.000007:647273","txn_seq":2,"txn_size":3}
+{"op":"insert","pk":{"id":1},"binlog_pos":647410,"txn_id":"pos:binlog.000007:647273","txn_seq":0,"txn_size":3}
+{"op":"insert","pk":{"id":2},"binlog_pos":647545,"txn_id":"pos:binlog.000007:647273","txn_seq":1,"txn_size":3}
+{"op":"update","pk":{"id":2},"binlog_pos":647624,"txn_id":"pos:binlog.000007:647273","txn_seq":2,"txn_size":3}
 ```
 
 - 三条事件 `txn_id` 相同、`txn_seq` 从 0 递增到 `txn_size - 1`。

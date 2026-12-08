@@ -122,7 +122,22 @@ pub fn row_dedup_key(source_id: &str, schema: &str, table: &str, pk: &str) -> St
     format!("{source_id}:{schema}.{table}:{pk}")
 }
 
+/// 把主键值序列化成 dedup_key / event_id 用的一段稳定字符串。
+///
+/// 主键在事件里是「列名 → 值」的对象（复合主键也能自描述）。对象按键名排序输出，
+/// 因此同一行的键在重启、换机、重新快照后都一致——这是 event_id 可复现的前提。
 pub fn value_to_pk_string(value: &Value) -> String {
+    match value {
+        Value::Object(map) => map
+            .iter()
+            .map(|(name, v)| format!("{name}={}", scalar_to_pk_string(v)))
+            .collect::<Vec<_>>()
+            .join("\u{1f}"),
+        other => scalar_to_pk_string(other),
+    }
+}
+
+fn scalar_to_pk_string(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),
         Value::Number(n) => n.to_string(),
@@ -139,6 +154,26 @@ pub fn object_get<'a>(object: &'a Value, name: &str) -> Option<&'a Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 复合主键序列化必须与键的书写顺序无关，否则重启后 event_id 会变。
+    #[test]
+    fn composite_pk_string_is_order_independent() {
+        let a: Value = serde_json::from_str(r#"{"role_id":1,"menu_id":10}"#).unwrap();
+        let b: Value = serde_json::from_str(r#"{"menu_id":10,"role_id":1}"#).unwrap();
+        assert_eq!(value_to_pk_string(&a), value_to_pk_string(&b));
+        assert_eq!(value_to_pk_string(&a), "menu_id=10\u{1f}role_id=1");
+    }
+
+    /// 单列主键也走对象形态，保证事件契约只有一种 pk 形状。
+    #[test]
+    fn single_column_pk_is_object_shaped() {
+        let pk: Value = serde_json::from_str(r#"{"id":42}"#).unwrap();
+        assert_eq!(value_to_pk_string(&pk), "id=42");
+        assert_ne!(
+            value_to_pk_string(&pk),
+            value_to_pk_string(&serde_json::from_str(r#"{"id":43}"#).unwrap())
+        );
+    }
 
     /// GTID 优先：重放、重新快照后同一事务的 txn_id 不变。
     #[test]

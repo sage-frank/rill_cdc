@@ -135,6 +135,12 @@ if RCDC preflight > "$E2E_DIR/s1.log" 2>&1 && grep -q "connection is encrypted" 
 else
   fail "preflight 未通过或未加密"; tail -5 "$E2E_DIR/s1.log"
 fi
+if grep -q "demo.t_nopk" "$E2E_DIR/s1.log" && ! grep -q "demo.t_composite" "$E2E_DIR/s1.log"; then
+  pass "复合主键表已纳入（仅无主键表被跳过）"
+else
+  fail "主键能力判定不符合预期（t_composite 应被纳入、t_nopk 应被跳过）"
+  grep "skip table" "$E2E_DIR/s1.log" | sed 's/^/    /'
+fi
 
 # ---------------------------------------------------------------- 4. 快照 + 强杀续传
 step "S2 快照中途 SIGKILL 后自动续传"
@@ -159,7 +165,9 @@ for line in open(path, encoding="utf-8"):
         continue
     if e["table"] == "t_big" and e["phase"] == "snapshot":
         total += 1
-        ids.add(str(e["pk"]))
+        pk = e["pk"]
+        # 主键在事件里是「列名 → 值」对象；单列时取出唯一值。
+        ids.add(str(next(iter(pk.values()))) if isinstance(pk, dict) else str(pk))
 missing = sorted(expect_ids - ids)
 print(f"  t_big 去重主键={len(ids)} 库内={expect} 缺失={len(missing)} "
       f"重复行={total - len(ids)} 损坏行={bad}")
@@ -180,6 +188,8 @@ INSERT INTO t_order (order_no, amount, status) VALUES ('SO-E2E-1', 10.00, 1);
 UPDATE t_order SET amount = 20.00 WHERE order_no = 'SO-E2E-1';
 COMMIT;
 DELETE FROM t_order WHERE order_no = 'SO-E2E-1';
+INSERT INTO t_composite VALUES (9, 99, 1);
+UPDATE t_composite SET granted = 0 WHERE role_id = 9 AND menu_id = 99;
 ALTER TABLE t_user ADD COLUMN vip TINYINT NOT NULL DEFAULT 0;
 " >/dev/null
 sleep 3
@@ -206,8 +216,17 @@ txn = [e for e in rows if e.get("txn_size") == 2]
 ok_txn = len(txn) >= 2 and {e["txn_seq"] for e in txn} >= {0, 1}
 ok_ops = ops.get("insert", 0) >= 1 and ops.get("update", 0) >= 1 and ops.get("delete", 0) >= 1
 ok_ddl = ops.get("ddl", 0) >= 1
-print(f"  事务边界={ok_txn} 增删改齐全={ok_ops} DDL 已捕获={ok_ddl}")
-sys.exit(0 if (ok_txn and ok_ops and ok_ddl) else 1)
+comp = [e for e in rows if e.get("table") == "t_composite"]
+ok_comp = bool(comp) and all(
+    isinstance(e.get("pk"), dict) and set(e["pk"]) == {"menu_id", "role_id"}
+    and "menu_id=99" in e["dedup_key"] and "role_id=9" in e["dedup_key"]
+    for e in comp
+)
+print(f"  事务边界={ok_txn} 增删改齐全={ok_ops} DDL 已捕获={ok_ddl} "
+      f"复合主键事件={len(comp)}条/{'正确' if ok_comp else '异常'}")
+if comp:
+    print(f"  复合主键样例: pk={comp[0].get('pk')} dedup_key={comp[0]['dedup_key']}")
+sys.exit(0 if (ok_txn and ok_ops and ok_ddl and ok_comp) else 1)
 PY
 [ $? -eq 0 ] && pass "增量链路正确（含 txn_seq 与 DDL）" || fail "增量事件不符合预期"
 

@@ -3,7 +3,8 @@ use crate::model::{CdcEvent, row_dedup_key, snapshot_event_id, value_to_pk_strin
 use crate::sink::JsonlSink;
 use crate::source::conn::fetch_master_status;
 use crate::source::metadata::{
-    fetch_table_meta, fetch_tables_in_scope, json_object_sql, primary_key_name, quote_ident,
+    fetch_primary_key_columns, fetch_table_meta, fetch_tables_in_scope, json_object_sql,
+    quote_ident,
 };
 use crate::state::{
     BootstrapState, TableProgress, load_bootstrap, load_state, new_state, save_bootstrap,
@@ -124,40 +125,56 @@ pub async fn run_snapshot(config: &Config, sink: &mut JsonlSink, restart: bool) 
             continue;
         }
 
-        let pk_name = primary_key_name(&meta).to_string();
+        // 主键列顺序取决于索引定义：复合主键的 keyset 比较必须按这个顺序，
+        // 否则 MySQL 无法把元组比较映射到索引上，每页都会退化成全表扫描。
+        let pk_names = fetch_primary_key_columns(&mut conn, &schema, &table).await?;
         let json_sql = json_object_sql(&meta)?;
         let table_ref = format!("{}.{}", quote_ident(&schema)?, quote_ident(&table)?);
-        let pk_ref = quote_ident(&pk_name)?;
+        let pk_cols_sql = pk_names
+            .iter()
+            .map(|name| quote_ident(name))
+            .collect::<Result<Vec<_>>>()?
+            .join(", ");
         let mut last_pk = progress.last_pk.clone();
         let mut rows_done = progress.rows;
-        if last_pk.is_some() {
+        // 游标按 pk_names 顺序存成 JSON 数组；旧版单值游标按单列处理。
+        let mut cursor = match last_pk.as_deref() {
+            Some(raw) => Some(parse_cursor(raw)?),
+            None => None,
+        };
+        if let Some(values) = &cursor {
             tracing::info!(
                 target: "rill_cdc::snapshot",
                 table = %key,
                 rows = rows_done,
-                after_pk = %last_pk.as_deref().unwrap_or_default(),
+                after_pk = %values.join(","),
                 "resuming table from saved cursor"
             );
         }
 
         loop {
-            let (sql, bound_pk) = match &last_pk {
+            // 单列时退化成 `c > ?`，多列时用行构造器 `(a,b) > (?,?)`——两者都能走索引。
+            let (sql, bound) = match &cursor {
                 None => (
                     format!(
-                        "SELECT {json_sql} AS row_json FROM {table_ref} ORDER BY {pk_ref} LIMIT ?"
+                        "SELECT {json_sql} AS row_json FROM {table_ref} \
+                         ORDER BY {pk_cols_sql} LIMIT ?"
                     ),
-                    None,
+                    Vec::new(),
                 ),
-                Some(pk) => (
+                Some(values) => (
                     format!(
-                        "SELECT {json_sql} AS row_json FROM {table_ref} WHERE {pk_ref} > ? ORDER BY {pk_ref} LIMIT ?"
+                        "SELECT {json_sql} AS row_json FROM {table_ref} \
+                         WHERE ({pk_cols_sql}) > ({placeholders}) \
+                         ORDER BY {pk_cols_sql} LIMIT ?",
+                        placeholders = vec!["?"; values.len()].join(", ")
                     ),
-                    Some(pk.clone()),
+                    values.clone(),
                 ),
             };
             let mut query = sqlx::query(&sql);
-            if let Some(pk) = bound_pk {
-                query = query.bind(pk);
+            for value in bound {
+                query = query.bind(value);
             }
             query = query.bind(PAGE_SIZE);
             let rows = query
@@ -169,9 +186,18 @@ pub async fn run_snapshot(config: &Config, sink: &mut JsonlSink, restart: bool) 
             }
             for row in rows {
                 let value: serde_json::Value = row.try_get("row_json")?;
-                let pk_value = crate::model::object_get(&value, &pk_name)
-                    .cloned()
-                    .unwrap_or(serde_json::Value::Null);
+                let mut pk_object = serde_json::Map::with_capacity(pk_names.len());
+                let mut cursor_values = Vec::with_capacity(pk_names.len());
+                for name in &pk_names {
+                    let part = crate::model::object_get(&value, name)
+                        .cloned()
+                        .with_context(|| {
+                            format!("snapshot row of {key} is missing primary key column `{name}`")
+                        })?;
+                    cursor_values.push(cursor_to_string(&part));
+                    pk_object.insert(name.clone(), part);
+                }
+                let pk_value = serde_json::Value::Object(pk_object);
                 let pk_string = value_to_pk_string(&pk_value);
                 let event = CdcEvent {
                     event_id: snapshot_event_id(
@@ -196,7 +222,8 @@ pub async fn run_snapshot(config: &Config, sink: &mut JsonlSink, restart: bool) 
                     ..Default::default()
                 };
                 sink.write_event(&event, false)?;
-                last_pk = Some(pk_string);
+                last_pk = Some(serde_json::to_string(&cursor_values)?);
+                cursor = Some(cursor_values);
                 rows_done += 1;
             }
 
@@ -294,4 +321,20 @@ async fn new_bootstrap(
 async fn watermark_available(conn: &mut MySqlConnection, file: &str, pos: u64) -> Result<bool> {
     let logs = crate::source::conn::fetch_binary_logs(conn).await?;
     Ok(crate::state::check_position(&logs, file, pos).is_ok())
+}
+
+/// 游标按主键列顺序存成 JSON 字符串数组；兼容旧版的裸标量游标。
+fn parse_cursor(raw: &str) -> Result<Vec<String>> {
+    match serde_json::from_str::<serde_json::Value>(raw) {
+        Ok(serde_json::Value::Array(items)) => Ok(items.iter().map(cursor_to_string).collect()),
+        _ => Ok(vec![raw.to_string()]),
+    }
+}
+
+/// 游标里统一用字符串保存：MySQL 会按列类型隐式转换常量，索引依然可用。
+fn cursor_to_string(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
 }

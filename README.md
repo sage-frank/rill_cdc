@@ -7,11 +7,12 @@
 - **实时增量捕获**：基于 `mysql-replication` 拉取 ROW binlog，按事务缓冲后整批落盘（`flush = "per_tx"`），保证事务内顺序。
 - **断点续传**：位点（binlog file + pos）与表结构元数据持久化到 `state/*.json`，进程被强杀后重启从上次位点继续，不重放、不丢失。
 - **GTID 支持**：`--from-gtid` / `[start] mode = "gtid"` 指定 GTID 集合起点，内部按区间合并（`uuid:1,2,3` → `uuid:1-3`）；同时记录 GTID 集合便于切换与校验。
+- **复合主键**：主键列顺序取自 `information_schema.STATISTICS.SEQ_IN_INDEX`，事件里 `pk` 为对象（如 `{"role_id":9,"menu_id":99}`），快照分页用行构造器 `(a,b) > (?,?)` 做 keyset，仍可走索引。无主键表仍被拒绝——它既没有稳定 dedup_key 也无法分页。
 - **全量快照衔接**：`snapshot` 子命令以 keyset 分页导出存量数据（`FLUSH TABLES WITH READ LOCK` 取一致性位点），输出 `snapshot` 事件后由 `run` 从该位点接管增量。快照中断后重启自动从上次主键游标续做，已完成表不再重导。
 - **连接加密**：`[tls]` 支持 `required` / `verify_ca` / `verify_identity` 三档，可配 CA 与客户端证书（mTLS）。`preflight` 会读取会话的 `Ssl_cipher` 确认连接**确实**加密，而不是只看配置。
 - **写满不丢数据**：输出磁盘满时按指数退避重试并保持进程存活，位点不前进；失败时把文件截断回上一个完整行边界，避免半行污染 JSONL。
 - **DDL 不阻断数据流**：DDL 以原始 SQL 输出（`op = "ddl"`），并触发元数据刷新，后续行事件按新表结构解码；刷新失败只告警跳过，进程不退出。
-- **确定性幂等键**：`dedup_key` 由 `source::table::pk`（DDL 为 `source::schema.ddl@file:pos`）生成，`event_id` 是 uuid v5 派生，保证同一条变更重复投递时可被下游幂等去重。
+- **确定性幂等键**：`dedup_key` 由 `source::table::pk` 生成（DDL 为 `source::schema.ddl@file:pos`）。`pk` 是「列名 → 值」的对象，复合主键同样适用，如 `role_id=9␟menu_id=99`（␟ 为不可见分隔符）；`event_id` 是 uuid v5 派生，保证同一条变更重复投递时可被下游幂等去重。
 - **韧性**：读超时/网络中断自动重连（指数退避）、binlog 被 purge 时启动期明确报错并给出修复建议、事务缓冲超限自动 spill 到磁盘。
 - **可观测**：可选 Prometheus 文本端点（`/metrics`），暴露事件数、按类型的计数、重连次数、跳过行数、当前位点与 lag。
 - **输出轮转**：按 `max_size_mb` 轮转 `events.jsonl`（Windows 下也安全，轮转前关闭句柄）。
@@ -166,7 +167,7 @@ certificate is not valid for any names (according to its subjectAltName extensio
 每行一个 JSON 事件，`op` 取值为 `snapshot` / `insert` / `update` / `delete` / `ddl`：
 
 ```json
-{"event_id":"1f3c881e-8731-51ae-88f1-8cf061b83f61","dedup_key":"demo:demo.t_order:2","version":"binlog.000007:483460","source_id":"demo","schema":"demo","table":"t_order","op":"update","phase":"incremental","binlog_file":"binlog.000007","binlog_pos":483460,"gtid":null,"event_time":"2026-12-07T07:55:17+00:00","pk":2,"changed":["status","amount"],"before":{...},"after":{...},"txn_id":"pos:binlog.000007:483201","txn_seq":1,"txn_size":3}
+{"event_id":"1f3c881e-8731-51ae-88f1-8cf061b83f61","dedup_key":"demo:demo.t_order:id=2","version":"binlog.000007:483460","source_id":"demo","schema":"demo","table":"t_order","op":"update","phase":"incremental","binlog_file":"binlog.000007","binlog_pos":483460,"gtid":null,"event_time":"2026-12-07T07:55:17+00:00","pk":{"id":2},"changed":["status","amount"],"before":{...},"after":{...},"txn_id":"pos:binlog.000007:483201","txn_seq":1,"txn_size":3}
 ```
 
 字段语义、幂等键规则、`version` 比较算法、类型映射（ENUM/SET/BLOB/DECIMAL/TIMESTAMP）、下游落库建议与已知限制，见 **[docs/downstream.md](docs/downstream.md)**。

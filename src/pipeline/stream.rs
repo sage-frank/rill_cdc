@@ -17,11 +17,11 @@ use crate::pipeline::txn::TxnBuffer;
 use crate::pipeline::unhandled::{TAGGED_GTID_LOG_EVENT, Unhandled, classify};
 use crate::pipeline::{StreamOutcome, TableKey, commit_gtid};
 use crate::sink::JsonlSink;
+use crate::state::BinlogState;
 use crate::state::save_state;
 use anyhow::{Result, bail};
 use base64::Engine;
 use mysql_canal::TableMeta;
-use mysql_canal::engine::checkpoint::State;
 
 use mysql_replication::config::{Config as ReplicationConfig, RowImageMode};
 use mysql_replication::events::EventData;
@@ -48,9 +48,11 @@ fn open_stream<M: mysql_replication::events::BinlogMode>(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_blocking(
     config: Config,
-    mut state: State,
+    mut state: BinlogState,
     mut gtid_state: crate::decode::gtid_set::GtidState,
     metas: HashMap<TableKey, TableMeta>,
+    // 每表主键列顺序：复合主键的 dedup_key 依赖它，且顺序必须与索引一致。
+    pk_columns: HashMap<TableKey, Vec<String>>,
     mut sink: JsonlSink,
     once: bool,
     stop: Arc<AtomicBool>,
@@ -340,7 +342,8 @@ pub(crate) fn run_blocking(
                             if !config.accepts(&schema, &table) {
                                 continue;
                             }
-                            let Some(meta) = metas.get(&(schema.clone(), table.clone())) else {
+                            let table_key = (schema.clone(), table.clone());
+                            let Some(meta) = metas.get(&table_key) else {
                                 // 元数据缺失：典型原因是该表在快照后被 DDL 改动、刷新失败
                                 // （如改成复合主键）或 DDL 未被识别。
                                 // 常驻服务绝不能因此退出——否则一条 DDL 就能打挂整个 CDC。
@@ -365,10 +368,23 @@ pub(crate) fn run_blocking(
                                     u64::from(header.log_pos),
                                 ));
                             }
+                            let pk = match pk_columns.get(&table_key) {
+                                Some(cols) => cols.as_slice(),
+                                None => {
+                                    tracing::warn!(
+                                        target: "rill_cdc::pipeline",
+                                        schema = %schema,
+                                        table = %table,
+                                        "no primary key metadata; skipping rows of this table"
+                                    );
+                                    continue;
+                                }
+                            };
                             let mut events = decode_rows::<$mode>(
                                 rows.rows().map_err(|e| anyhow::anyhow!("decode rows: {e}"))?,
                                 &config,
                                 meta,
+                                pk,
                                 &schema,
                                 &table,
                                 &current_file,

@@ -91,12 +91,10 @@ where
             extra,
         ));
     }
-    let primary_keys: Vec<_> = columns.iter().filter(|c| c.primary_key).collect();
-    if primary_keys.len() != 1 {
-        bail!(
-            "table {schema}.{table} must have exactly one primary key column, found {}",
-            primary_keys.len()
-        );
+    let primary_keys = columns.iter().filter(|c| c.primary_key).count();
+    if primary_keys == 0 {
+        // 无主键表无法生成稳定的 dedup_key，也无法做 keyset 分页，只能拒绝。
+        bail!("table {schema}.{table} has no primary key");
     }
     Ok(TableMeta {
         schema: schema.into(),
@@ -105,12 +103,36 @@ where
     })
 }
 
-pub fn primary_key_name(meta: &TableMeta) -> &str {
-    meta.columns
-        .iter()
-        .find(|c| c.primary_key)
-        .map(|c| c.name.as_str())
-        .expect("table meta has exactly one primary key")
+/// 主键列名，按 `PRIMARY KEY` 里的定义顺序（`STATISTICS.SEQ_IN_INDEX`）。
+///
+/// `information_schema.COLUMNS` 只能回答「是不是主键」，回答不了复合主键的列顺序；
+/// 而 keyset 分页必须按索引顺序比较才能真正走到索引上——顺序错了会退化成全表扫描。
+pub async fn fetch_primary_key_columns<'c, E>(
+    executor: E,
+    schema: &str,
+    table: &str,
+) -> Result<Vec<String>>
+where
+    E: Executor<'c, Database = MySql>,
+{
+    let rows = sqlx::query(
+        "SELECT COLUMN_NAME FROM information_schema.STATISTICS \
+         WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' \
+         ORDER BY SEQ_IN_INDEX",
+    )
+    .bind(schema)
+    .bind(table)
+    .fetch_all(executor)
+    .await
+    .with_context(|| format!("fetch primary key of {schema}.{table}"))?;
+    let mut names = Vec::with_capacity(rows.len());
+    for row in rows {
+        names.push(decode_text(&row, 0)?);
+    }
+    if names.is_empty() {
+        bail!("table {schema}.{table} has no primary key");
+    }
+    Ok(names)
 }
 
 pub fn quote_ident(name: &str) -> Result<String> {

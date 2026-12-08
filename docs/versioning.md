@@ -70,7 +70,7 @@ rill_cdc 0.2.0 (1cb6d4a)
 
 | # | 缺口 | 状态 | 为什么阻断 |
 | --- | --- | --- | --- |
-| 1 | 复合主键 / 无主键表 | **未解决** | 只支持单列主键，`pk` 是标量。真实库里权限表、关联表大量是复合主键，直接跳过等于覆盖不全。修复要把 `pk` 改成数组，属破坏性变更 |
+| 1 | 复合主键 / 无主键表 | 0.4.0 已解决 | `pk` 改为「列名 → 值」对象，主键顺序取自 `STATISTICS.SEQ_IN_INDEX`，快照用行构造器做 keyset。无主键表仍拒绝（无稳定 dedup_key、无法分页）。属破坏性变更，已在 CHANGELOG 单列 |
 | 2 | TLS 连接 | 0.3.0 已解决 | `[tls]` 支持 `required` / `verify_ca` / `verify_identity` 与 mTLS，sqlx 与 binlog 两条路径共用配置，preflight 校验 `Ssl_cipher` |
 | 3 | `snapshot` 断点续传 | 0.3.0 已解决 | 每页记录主键游标，重启后自动续传并沿用原 watermark；代价是跨表一致性降级、重叠部分靠 `dedup_key` 幂等 |
 | 4 | 输出端磁盘写满 | 0.3.0 已解决 | 写失败截断回完整行边界 + 指数退避重试，进程存活、位点不前进；配置 `output.retry_on_write_error = false` 可退回立即失败 |

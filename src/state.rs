@@ -1,7 +1,6 @@
 use crate::config::Config;
 use anyhow::bail;
 use anyhow::{Context, Result};
-use mysql_canal::engine::checkpoint::State;
 use mysql_canal::{ColumnMeta, TableMeta};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -56,16 +55,35 @@ pub fn split_table_key(key: &str) -> Option<(String, String)> {
         .map(|(schema, table)| (schema.to_string(), table.to_string()))
 }
 
-pub fn load_state(path: &str) -> Result<Option<State>> {
+/// 位点与表结构缓存。
+///
+/// 字段与 `mysql_canal::engine::checkpoint::State` 一致，但它反序列化后会调用
+/// `TableMeta::validate()` 强制「每表恰好一个非空主键列」，而本项目已支持复合主键。
+/// 因此这里用自己的类型直接 serde，保留字段形状以便读取旧文件。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BinlogState {
+    pub version: u32,
+    pub source_uuid: String,
+    pub source_id: String,
+    pub source_plugin: String,
+    pub file: String,
+    pub position: u64,
+    pub tables: Vec<TableMeta>,
+}
+
+pub fn load_state(path: &str) -> Result<Option<BinlogState>> {
     let path = Path::new(path);
     if !path.exists() {
         return Ok(None);
     }
-    let state = State::read(path).map_err(|e| anyhow::anyhow!("read checkpoint: {e}"))?;
+    let bytes =
+        std::fs::read(path).with_context(|| format!("read checkpoint {}", path.display()))?;
+    let state: BinlogState = serde_json::from_slice(&bytes)
+        .with_context(|| format!("parse checkpoint {}", path.display()))?;
     Ok(Some(state))
 }
 
-pub fn save_state(state: &State, path: &str) -> Result<()> {
+pub fn save_state(state: &BinlogState, path: &str) -> Result<()> {
     let path = Path::new(path);
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     std::fs::create_dir_all(parent)
@@ -83,8 +101,8 @@ pub fn save_state(state: &State, path: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn new_state(config: &Config, file: &str, pos: u64, tables: Vec<TableMeta>) -> State {
-    State {
+pub fn new_state(config: &Config, file: &str, pos: u64, tables: Vec<TableMeta>) -> BinlogState {
+    BinlogState {
         version: 1,
         source_uuid: Uuid::new_v4().to_string(),
         source_id: config.source_id.clone(),

@@ -3,18 +3,20 @@
 use crate::config::Config;
 use crate::decode::value::{ImageExt, changed_columns};
 use crate::model::{CdcEvent, row_dedup_key, value_to_pk_string};
-use crate::source::metadata::primary_key_name;
-use anyhow::Result;
+use anyhow::{Context, Result};
 use mysql_canal::TableMeta;
 use mysql_replication::BinlogMode;
 use mysql_replication::events::{RowOperation, Rows};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn decode_rows<M>(
     rows: Rows<'_, M>,
     config: &Config,
     meta: &TableMeta,
+    // 主键列名，按 PRIMARY KEY 定义顺序。复合主键下顺序决定 dedup_key 的稳定性。
+    pk_columns: &[String],
     schema: &str,
     table: &str,
     file: &str,
@@ -24,7 +26,6 @@ where
     M: BinlogMode,
     for<'a> M::Image<'a>: ImageExt,
 {
-    let pk_name = primary_key_name(meta);
     let mut events = Vec::new();
     for row in rows {
         let row = row?;
@@ -40,11 +41,22 @@ where
                 ("delete", before_map.clone(), before_map)
             }
         };
-        let pk_value = after_map
-            .get(pk_name)
-            .or_else(|| before_map.get(pk_name))
-            .cloned()
-            .unwrap_or(Value::Null);
+        // 主键值可能只出现在 before 或 after 之一（delete 只有 before）。
+        // 任何一列取不到都说明行镜像不完整，宁可报错也不要写出无法去重的事件。
+        let mut pk_object = serde_json::Map::with_capacity(pk_columns.len());
+        for column in pk_columns {
+            let value = after_map
+                .get(column)
+                .or_else(|| before_map.get(column))
+                .with_context(|| {
+                    format!(
+                        "row image of {schema}.{table} is missing primary key column `{column}`; \
+                         use binlog_row_image=FULL and binlog_row_metadata=FULL on the source"
+                    )
+                })?;
+            pk_object.insert(column.clone(), value.clone());
+        }
+        let pk_value = Value::Object(pk_object);
         let pk_string = value_to_pk_string(&pk_value);
         let changed = if op == "delete" {
             before_map.keys().cloned().collect()

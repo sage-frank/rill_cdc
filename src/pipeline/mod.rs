@@ -12,10 +12,10 @@ use crate::decode::gtid_set::GtidState;
 use crate::metrics::Metrics;
 use crate::pipeline::stream::run_blocking;
 use crate::sink::JsonlSink;
+use crate::state::BinlogState;
 use crate::state::save_state;
 use anyhow::{Context, Result};
 use mysql_canal::TableMeta;
-use mysql_canal::engine::checkpoint::State;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -25,7 +25,7 @@ pub type TableKey = (String, String);
 
 pub struct StreamOutcome {
     pub sink: JsonlSink,
-    pub state: State,
+    pub state: BinlogState,
     pub gtid: GtidState,
     pub refresh: Option<RefreshRequest>,
     pub ended: bool,
@@ -56,7 +56,7 @@ pub(crate) fn commit_gtid(
 #[allow(clippy::too_many_arguments)]
 pub async fn run(
     config: &Config,
-    state: State,
+    state: BinlogState,
     gtid_state: GtidState,
     mut sink: JsonlSink,
     pool: &sqlx::mysql::MySqlPool,
@@ -73,6 +73,30 @@ pub async fn run(
             .iter()
             .map(|t| ((t.schema.clone(), t.table.clone()), t.clone()))
             .collect();
+        // 主键列顺序每次进 worker 前重取一次：DDL 可能刚改过主键，
+        // 而状态文件里缓存的只是列信息（不含主键顺序）。
+        let mut pk_columns: HashMap<TableKey, Vec<String>> = HashMap::new();
+        for table in &state.tables {
+            let key = (table.schema.clone(), table.table.clone());
+            match crate::source::metadata::fetch_primary_key_columns(
+                pool,
+                &table.schema,
+                &table.table,
+            )
+            .await
+            {
+                Ok(cols) => {
+                    pk_columns.insert(key, cols);
+                }
+                Err(error) => tracing::warn!(
+                    target: "rill_cdc::pipeline",
+                    schema = %table.schema,
+                    table = %table.table,
+                    %error,
+                    "cannot resolve primary key; rows of this table will be skipped"
+                ),
+            }
+        }
         let run_config = config.clone();
         let run_state = state.clone();
         let run_gtid = gtid_state.clone();
@@ -84,6 +108,7 @@ pub async fn run(
                 run_state,
                 run_gtid,
                 metas,
+                pk_columns,
                 sink,
                 once,
                 run_stop,

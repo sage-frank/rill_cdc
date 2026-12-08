@@ -2,7 +2,7 @@
 name = "rill_cdc"
 # 版本号是发布契约的一部分：改动代码必须同步升版本并写 CHANGELOG，
 # CI 的 version job 会拦截「改了代码但没升版本」的提交。规则见 docs/versioning.md。
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 # 1.89 是依赖树给出的硬下限：mysql-replication / mysql-canal 2.2.1 与 uuid 1.29 都要求
 # rustc >= 1.89。此前写 1.88 是错的——本地 stable 比它新，直到在 1.88 容器里编译才暴露。

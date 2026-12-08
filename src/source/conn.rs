@@ -57,7 +57,11 @@ where
     E: Executor<'c, Database = MySql>,
 {
     let rows = sqlx::query(
-        "SHOW VARIABLES WHERE Variable_name IN ('log_bin','binlog_format','binlog_row_image','gtid_mode')",
+        "SHOW VARIABLES WHERE Variable_name IN (\
+           'log_bin','binlog_format','binlog_row_image','gtid_mode',\
+           'binlog_transaction_compression','binlog_row_value_options',\
+           'binlog_row_metadata','require_secure_transport',\
+           'binlog_expire_logs_seconds','server_id')",
     )
     .fetch_all(executor)
     .await

@@ -4,6 +4,7 @@ pub mod errors;
 pub mod rows;
 pub mod stream;
 pub mod txn;
+pub mod unhandled;
 
 use crate::config::Config;
 use crate::ddl::decide::RefreshRequest;

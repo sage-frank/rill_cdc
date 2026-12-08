@@ -1,5 +1,6 @@
 use crate::config::MetricsConfig;
 use anyhow::{Context, Result};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
@@ -21,6 +22,9 @@ struct Counters {
     big_tx_spills_total: AtomicU64,
     /// 因表元数据缺失而跳过的行事件数（数据缺口可观测性）。
     rows_skipped_total: AtomicU64,
+    /// 未识别事件类型的分布（label 为事件类型码）。
+    /// 用 Mutex<BTreeMap> 而非固定字段：事件类型码是开放的，无法预知会碰到哪些。
+    unhandled_events: Mutex<BTreeMap<u8, u64>>,
     checkpoint_pos: AtomicU64,
     /// 当前 checkpoint 所在 binlog 文件名。用 Mutex 存储字符串（原子变量无法存字符串）。
     checkpoint_file: Mutex<String>,
@@ -79,6 +83,14 @@ impl Metrics {
         self.counters
             .rows_skipped_total
             .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// 记录一次未识别事件。用类型码做 label，运维可据此判断是哪种新事件开始出现。
+    /// 这条指标的存在本身就是告警依据：非零即说明有事件被跳过。
+    pub fn inc_unhandled(&self, event_type: u8) {
+        if let Ok(mut guard) = self.counters.unhandled_events.lock() {
+            *guard.entry(event_type).or_insert(0) += 1;
+        }
     }
 
     pub fn set_checkpoint(&self, file: &str, pos: u64) {
@@ -154,6 +166,21 @@ impl Metrics {
             "Row events skipped because table metadata was missing (data gap)",
             c.rows_skipped_total.load(Ordering::Relaxed),
         ));
+        // 未识别事件按类型码打 label；无样本时不输出任何序列（而非输出 0），
+        // 这样 `absent()` / `> 0` 两种告警写法都成立。
+        if let Ok(guard) = c.unhandled_events.lock()
+            && !guard.is_empty()
+        {
+            out.push_str(
+                "# HELP rill_cdc_unhandled_events_total Undecoded binlog events skipped, by event type code\n\
+                 # TYPE rill_cdc_unhandled_events_total counter\n",
+            );
+            for (code, count) in guard.iter() {
+                out.push_str(&format!(
+                    "rill_cdc_unhandled_events_total{{event_type=\"{code}\"}} {count}\n"
+                ));
+            }
+        }
         // 位点用 file label 暴露，便于 Grafana 区分 binlog 轮转前后的位点序列。
         let file = c
             .checkpoint_file
@@ -245,6 +272,19 @@ mod tests {
         assert!(text.contains("rill_cdc_reconnects_total 1"));
         assert!(text.contains("rill_cdc_big_tx_spills_total 1"));
         assert!(text.contains("rill_cdc_checkpoint_position{file=\"binlog.000001\"} 12345"));
+    }
+
+    /// 未识别事件必须能从指标里看出来：这是「静默丢数据」唯一的可观测出口。
+    #[test]
+    fn unhandled_events_are_counted_by_type() {
+        let metrics = Metrics::new().unwrap();
+        assert!(!metrics.render().contains("rill_cdc_unhandled_events_total"));
+        metrics.inc_unhandled(40);
+        metrics.inc_unhandled(40);
+        metrics.inc_unhandled(0xfe);
+        let text = metrics.render();
+        assert!(text.contains("rill_cdc_unhandled_events_total{event_type=\"40\"} 2"));
+        assert!(text.contains("rill_cdc_unhandled_events_total{event_type=\"254\"} 1"));
     }
 
     #[test]

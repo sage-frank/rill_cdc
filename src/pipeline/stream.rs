@@ -12,6 +12,7 @@ use crate::model::{CdcEvent, ddl_event_id, row_event_id, value_to_pk_string, ver
 use crate::pipeline::errors::{is_binlog_purged, purged_position_error};
 use crate::pipeline::rows::decode_rows;
 use crate::pipeline::txn::TxnBuffer;
+use crate::pipeline::unhandled::{TAGGED_GTID_LOG_EVENT, Unhandled, classify};
 use crate::pipeline::{StreamOutcome, TableKey, commit_gtid};
 use crate::sink::JsonlSink;
 use crate::state::save_state;
@@ -62,6 +63,9 @@ pub(crate) fn run_blocking(
     let max_backoff = config.runtime.reconnect_max_backoff_ms;
     let heartbeat_secs = config.runtime.heartbeat_secs;
     let mut last_heartbeat = std::time::Instant::now();
+    // 已告警过的事件类型码。未知事件可能成千上万条，只对每种类型告警一次，
+    // 但计数照常累加（指标里能看到总量），避免日志被刷爆却又不失可观测性。
+    let mut warned: std::collections::HashSet<u8> = std::collections::HashSet::new();
 
     macro_rules! save_ckpt {
         () => {{
@@ -359,7 +363,95 @@ pub(crate) fn run_blocking(
                                 }
                             }
                         }
-                        _ => {}
+                        EventData::FormatDescription(_) | EventData::RowsStatementEnd(_) => {}
+                        EventData::PreviousGtids(_) | EventData::TaggedPreviousGtids(_) => {}
+                        EventData::Heartbeat(_) => {}
+                        EventData::TaggedGtid(_) => {
+                            // MySQL 8.4+ 的带 tag GTID：本构建不解析 tag，GTID 集合会遗漏
+                            // 该事务（file/pos 位点不受影响）。计数 + 告警，不静默丢弃。
+                            metrics.inc_unhandled(TAGGED_GTID_LOG_EVENT);
+                            if warned.insert(TAGGED_GTID_LOG_EVENT) {
+                                tracing::warn!(
+                                    target: "rill_cdc::stream",
+                                    file = %current_file,
+                                    pos = u64::from(header.log_pos),
+                                    "tagged GTID is not supported; GTID checkpoint will omit this \
+                                     transaction (file/pos checkpoint is unaffected)"
+                                );
+                            }
+                        }
+                        EventData::Raw(raw) => match classify(header.event_type) {
+                            Unhandled::Ignorable(_) => {}
+                            Unhandled::TxnBoundary(name) => {
+                                // XA PREPARE 已在 prepare 阶段把事务写入 binlog，它就是事务
+                                // 结束标记。这里不刷缓冲的话，这批行事件会一直滞留，直到下一个
+                                // BEGIN 被 clear() 清掉 —— 整批静默丢失。
+                                pending.drain(|e| {
+                                    sink.write_event(e, false)?;
+                                    metrics.inc_event(&e.op);
+                                    Ok(())
+                                })?;
+                                sink.flush()?;
+                                state.file = current_file.clone();
+                                state.position = u64::from(header.log_pos);
+                                save_ckpt!();
+                                commit_gtid(&mut gtid_state, &current_gtid, &config.gtid_file)?;
+                                metrics.set_last_event(i64::from(header.timestamp));
+                                sink.rotate_if_needed()?;
+                                if warned.insert(header.event_type) {
+                                    tracing::warn!(
+                                        target: "rill_cdc::stream",
+                                        kind = name,
+                                        file = %current_file,
+                                        pos = u64::from(header.log_pos),
+                                        "XA transaction flushed as a transaction boundary; \
+                                         XA semantics are not tracked"
+                                    );
+                                }
+                            }
+                            Unhandled::Fatal { name, reason } => {
+                                // 位点一旦越过这些事件，行变更就永久缺失且无法检测，
+                                // 因此立即终止并引导修复源库配置。
+                                pending.clear()?;
+                                bail!(
+                                    "unsupported binlog event `{name}` (type {}) at {}:{}: {reason} \
+                                     The CDC worker has stopped instead of skipping events, \
+                                     because skipping would create an undetectable data gap.",
+                                    header.event_type,
+                                    current_file,
+                                    header.log_pos
+                                );
+                            }
+                            Unhandled::Unknown => {
+                                metrics.inc_unhandled(header.event_type);
+                                if warned.insert(header.event_type) {
+                                    tracing::warn!(
+                                        target: "rill_cdc::stream",
+                                        event_type = header.event_type,
+                                        file = %current_file,
+                                        pos = u64::from(header.log_pos),
+                                        payload_len = raw.data.len(),
+                                        "unrecognized binlog event skipped; report this event type \
+                                         if the affected table seems out of sync"
+                                    );
+                                }
+                            }
+                        },
+                        // `EventData` 标了 `#[non_exhaustive]`：上游新增变体时走到这里。
+                        // 保留告警而不是静默跳过，避免升级 crate 后悄悄丢事件。
+                        _ => {
+                            metrics.inc_unhandled(header.event_type);
+                            if warned.insert(header.event_type) {
+                                tracing::warn!(
+                                    target: "rill_cdc::stream",
+                                    event_type = header.event_type,
+                                    file = %current_file,
+                                    pos = u64::from(header.log_pos),
+                                    "new EventData variant not handled by this build; \
+                                     upgrade rill_cdc or verify data completeness"
+                                );
+                            }
+                        }
                     }
                 }
                 if once {

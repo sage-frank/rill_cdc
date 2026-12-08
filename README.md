@@ -21,6 +21,8 @@
 | Rust | **≥ 1.88**（edition 2024 的 `let`-chains 在此稳定），`cargo fmt` / `cargo clippy` 已随 `rust-toolchain.toml` 声明 |
 | MySQL | 5.7 / 8.0 |
 | binlog | `log_bin = ON`、`binlog_format = ROW`、`binlog_row_image = FULL` |
+| 必须关闭的开关 | `binlog_transaction_compression = OFF`、`binlog_row_value_options = ''`、`require_secure_transport = OFF`（本版本未接入 TLS） |
+| 建议值 | `binlog_row_metadata = FULL`（MINIMAL 下元数据只能依赖 `information_schema`，仅告警不阻断） |
 | 账号权限 | `SELECT`、`REPLICATION SLAVE`、`REPLICATION CLIENT`、`RELOAD`（快照加锁需要） |
 | 主键 | 目标表需有**单列主键**，无主键或复合主键的表会被跳过并告警 |
 
@@ -42,7 +44,7 @@ set RILLCDC_MYSQL_URL=mysql://user:pass@127.0.0.1:3306/your_db
 #    Windows PowerShell
 $env:RILLCDC_MYSQL_URL="mysql://user:pass@127.0.0.1:3306/your_db"
 
-# 4. 上线前自检：binlog 配置、权限、表主键
+# 4. 上线前自检：binlog 配置、危险变量、表主键
 ./target/release/rill_cdc preflight
 
 # 5. 全量快照（输出 snapshot 事件，并写入引导位点）
@@ -65,6 +67,22 @@ $env:RILLCDC_MYSQL_URL="mysql://user:pass@127.0.0.1:3306/your_db"
 | `run --from-gtid <gtid_set>` | 从指定 GTID 集合开始（需源库 `gtid_mode = ON`） |
 | `run --reset-state` | 备份并删除 state/gtid/bootstrap 后重新决定起点（会重新生成 snapshot_id） |
 | `run --once` | 捕获到一个事务批次后退出，便于调试 |
+
+### preflight 校验哪些东西
+
+上线前自检的目的不是「打印一堆信息」，而是**把静默失效提前变成显式失败**。以下变量会直接
+导致工具照常运行却产出空流或残缺行，因此一律硬校验（不满足即退出）：
+
+| 变量 | 不满足时的后果 |
+| --- | --- |
+| `log_bin` / `binlog_format` | 没有 binlog 或非 ROW，拿不到行变更 |
+| `binlog_row_image` | 与配置的 `row_image` 不一致，行镜像残缺或多余 |
+| `binlog_transaction_compression` | ON 时事务被压成不透明 payload，100% 丢数据 |
+| `binlog_row_value_options` | 含 `PARTIAL_JSON` 时 UPDATE 只带 diff，行镜像无法还原 |
+| `require_secure_transport` | ON 时复制连接被拒绝（error 3159），本版本未接入 TLS |
+
+另外会给出 WARN 而不拦截：`binlog_row_metadata` 非 FULL、`binlog_expire_logs_seconds` 小于 1 天
+（决定停机后位点还能否续传）、`server_id` 与源库冲突。
 
 ## 配置
 
@@ -100,10 +118,32 @@ $env:RILLCDC_MYSQL_URL="mysql://user:pass@127.0.0.1:3306/your_db"
 `[metrics] enabled = true` 后访问 `http://127.0.0.1:9098/metrics`：
 
 - `rill_cdc_events_total{op=...}` 按类型的事件计数
+- `rill_cdc_ddl_total` DDL 事件数
 - `rill_cdc_reconnects_total` 重连次数
+- `rill_cdc_errors_total` 可恢复错误数
+- `rill_cdc_big_tx_spills_total` 大事务落盘次数
 - `rill_cdc_rows_skipped_total` 因元数据缺失被跳过的行数
-- `rill_cdc_checkpoint_info{file=...}` 当前位点文件
-- `rill_cdc_lag_seconds` 距最近一次事件的时间差（渲染时动态计算）
+- `rill_cdc_unhandled_events_total{event_type=...}` 未能解码的事件数（按事件类型码）。
+  **非零即代表有事件被跳过**，应据此告警；正常情况下该序列不出现
+- `rill_cdc_checkpoint_position{file=...}` 当前位点
+- `rill_cdc_checkpoint_lag_seconds` 距最近一次事件的时间差（渲染时动态计算）
+- `rill_cdc_last_event_timestamp_seconds` 最近一次事件的 Unix 时间戳
+
+## 不支持的事件：显式失败而非静默跳过
+
+binlog 里有两类事件本实现无法解码。它们**不会被跳过**——跳过会让位点越过这些变更，
+造成不可检测的数据缺口，因此进程会主动终止并给出修复指引：
+
+| 事件 | 触发条件 | 处置 |
+| --- | --- | --- |
+| `TRANSACTION_PAYLOAD` (type 40) | 源库 `binlog_transaction_compression=ON` | 终止，要求关闭压缩后重跑 snapshot |
+| `PARTIAL_UPDATE_ROWS` (type 39) | 源库 `binlog_row_value_options` 含 `PARTIAL_JSON` | 终止，要求清空该变量 |
+
+`XA PREPARE` 事件（type 38）被当作事务结束标记处理：MySQL 在 prepare 时就已把事务写入
+binlog，若不借此刷出事务缓冲，这批行事件会滞留到下一个 `BEGIN` 被清空，整批静默丢失。
+
+其余未知事件类型不会终止进程（否则 MySQL 一旦新增事件类型就会打挂常驻服务），
+但会记 WARN（每种类型只报一次）并累加 `rill_cdc_unhandled_events_total`。
 
 ## 一致性保证
 

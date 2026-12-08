@@ -237,12 +237,16 @@ for line in tail -f out/events.jsonl [+ 归档文件]:
 | `UPDATE` 修改了主键 | `dedup_key` 取 `after` 的新主键，下游按 dedup_key upsert 时**旧主键那行不会自动删除**。建议业务不要更新主键；若必须，下游需用 `before.pk` 额外删除旧行 |
 | `TRUNCATE TABLE` | 输出 `ddl_type="truncate_table"` 的 DDL，但不会生成逐行 delete。下游需识别该 ddl_type 并清空对应镜像表 |
 | 表元数据缺失 | 该表行事件会被跳过（计 `rill_cdc_rows_skipped_total`）并打 WARN。典型于 DDL 刷新失败，需重跑 snapshot 或修正表结构 |
+| 源库开启事务压缩 | `binlog_transaction_compression=ON` 时事务被压成不透明 payload，无法解码。CDC **会主动终止**（不跳过，否则会产生不可检测的数据缺口），需关闭后重跑 snapshot |
+| 源库开启部分 JSON 更新 | `binlog_row_value_options=PARTIAL_JSON` 时 UPDATE 只带 JSON diff，行镜像不完整。同样**主动终止** |
+| `XA PREPARE` | 被当作事务结束标记刷出缓冲（MySQL 在 prepare 阶段就已写 binlog）。XA 的事务语义（prepare/rollback）不被追踪，若使用 XA 请告知 |
+| 未识别的 binlog 事件 | 不终止进程（避免 MySQL 新增事件类型打挂服务），但会 WARN 并累加 `rill_cdc_unhandled_events_total{event_type=...}`。该指标非零时需确认是否影响数据完整性 |
 | `binlog_row_image` | 配置要求 FULL。MINIMAL 模式下 `before` / `after` 只含变更列或主键，下游不能假设整行完整 |
 | 非事务表 | `include_non_transactional=false`，MyISAM 等非事务引擎变更不保证捕获 |
 | GTID | 当前源库未开启，`gtid` 均为 null；开启后事件自动携带 |
 | 多源接入 | 用 `source_id` 隔离；不同来源的 `dedup_key` 前缀不同，天然不冲突 |
 | 位点查询 | `state/demo-state.json` 的 `file` / `position` 为最后提交位点；`state/demo-bootstrap.json` 保存快照水位与 `snapshot_id` |
-| 监控指标 | 配置 `[metrics] enabled=true` 后暴露 `http://127.0.0.1:9098/metrics`，含事件数、重连数、checkpoint 位点与延迟 |
+| 监控指标 | 配置 `[metrics] enabled=true` 后暴露 `http://127.0.0.1:9098/metrics`，含事件数、DDL 数、重连数、大事务落盘、跳过行数、未识别事件数、checkpoint 位点与延迟 |
 
 ---
 

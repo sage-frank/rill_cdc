@@ -74,15 +74,20 @@ rill_cdc 0.2.0 (1cb6d4a)
 | 2 | TLS 连接 | 0.3.0 已解决 | `[tls]` 支持 `required` / `verify_ca` / `verify_identity` 与 mTLS，sqlx 与 binlog 两条路径共用配置，preflight 校验 `Ssl_cipher` |
 | 3 | `snapshot` 断点续传 | 0.3.0 已解决 | 每页记录主键游标，重启后自动续传并沿用原 watermark；代价是跨表一致性降级、重叠部分靠 `dedup_key` 幂等 |
 | 4 | 输出端磁盘写满 | 0.3.0 已解决 | 写失败截断回完整行边界 + 指数退避重试，进程存活、位点不前进；配置 `output.retry_on_write_error = false` 可退回立即失败 |
-| 5 | 长时间稳定性验证 | **未解决** | 至少 72h 连续运行 + 强杀恢复，且要有可复现的验证脚本与结果 |
+| 5 | 长时间稳定性验证 | **待取证** | 验证脚本已就绪（`scripts/stability.sh`），冒烟轮次已证「强杀不丢行」；阻断解除条件是跑满 72h 并留存结果 |
+
+前 4 项均已在 linux/amd64 容器 + MySQL 8.0 实例上真机取证（`scripts/e2e.sh`、
+`scripts/enospc.sh`、`scripts/stability.sh`），不是纸面结论。
 
 ### 建议在 1.0 前完成
 
-- `LICENSE`（公开仓库无许可证等于未授权使用）
 - 事件增加 `schema_version` 字段，为后续演进留出显式版本位
-- 端到端集成测试：真实 MySQL（docker-compose）跑 insert/update/delete/DDL/大事务/重连
 - `docs/downstream.md` 里补一份「按 txn 原子落库」的可运行示例
 - 无事件时的存活检测（当前 lag 指标依赖「有新事件」才能更新）
+- CI 接入三条真机脚本（e2e / enospc / stability 冒烟），并补 MSRV 编译任务
+- 运维手册：位点文件损坏、binlog 已被 purge、磁盘长期不足时的处置流程
+- 统一 `RILLCDC_MYSQL_URL` 一类环境变量前缀
+- 列级 / 操作级过滤
 
 ### 已经具备的 1.0 前置条件
 
@@ -94,3 +99,5 @@ rill_cdc 0.2.0 (1cb6d4a)
 - `preflight` 把「静默丢数据」的配置前置成显式失败
 - 版本信息可追溯到提交
 - TLS 连接（含 mTLS）、快照断点续传、输出写满重试
+- `LICENSE`（MIT）与 `rust-version` 声明，MSRV 1.89 在容器内实际编译通过
+- 真实 MySQL 的端到端脚本：快照 / 增量 / DDL / 复合主键 / 断点续传 / ENOSPC / 强杀恢复

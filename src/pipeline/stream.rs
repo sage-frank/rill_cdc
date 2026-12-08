@@ -8,7 +8,9 @@ use crate::config::Config;
 use crate::ddl::decide::{QueryKind, classify_query, decide_ddl};
 use crate::decode::value::decode_name;
 use crate::metrics::Metrics;
-use crate::model::{CdcEvent, ddl_event_id, row_event_id, value_to_pk_string, version_of};
+use crate::model::{
+    CdcEvent, ddl_event_id, row_event_id, txn_id_of, value_to_pk_string, version_of,
+};
 use crate::pipeline::errors::{is_binlog_purged, purged_position_error};
 use crate::pipeline::rows::decode_rows;
 use crate::pipeline::txn::TxnBuffer;
@@ -187,6 +189,12 @@ pub(crate) fn run_blocking(
                             match classify_query(&sql) {
                                 QueryKind::Begin => {
                                     pending.clear()?;
+                                    // 事务身份以 BEGIN 为界：GTID 优先，否则用起始位点。
+                                    pending.begin(txn_id_of(
+                                        current_gtid.as_deref(),
+                                        &current_file,
+                                        u64::from(header.log_pos),
+                                    ));
                                 }
                                 QueryKind::Commit => {
                                     pending.drain(|e| {
@@ -254,6 +262,14 @@ pub(crate) fn run_blocking(
                                             gtid: current_gtid.clone(),
                                             event_time: CdcEvent::event_time_from_timestamp(header.timestamp),
                                             ddl_type: Some(ddl_type.clone()),
+                                            // DDL 在 MySQL 里是隐式单语句事务，自成一组。
+                                            txn_id: Some(txn_id_of(
+                                                current_gtid.as_deref(),
+                                                &current_file,
+                                                u64::from(header.log_pos),
+                                            )),
+                                            txn_seq: Some(0),
+                                            txn_size: Some(1),
                                             ..Default::default()
                                         };
                                         match raw_sql {
@@ -329,6 +345,15 @@ pub(crate) fn run_blocking(
                                 );
                                 continue;
                             };
+                            // 少数场景（如上游过滤掉 BEGIN 所在的库）没有显式 BEGIN：
+                            // 以首个行事件的位置兜底开启事务，避免这些事件丢失分组信息。
+                            if !pending.has_txn() {
+                                pending.begin(txn_id_of(
+                                    current_gtid.as_deref(),
+                                    &current_file,
+                                    u64::from(header.log_pos),
+                                ));
+                            }
                             let mut events = decode_rows::<$mode>(
                                 rows.rows().map_err(|e| anyhow::anyhow!("decode rows: {e}"))?,
                                 &config,

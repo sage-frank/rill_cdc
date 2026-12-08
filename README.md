@@ -108,7 +108,7 @@ $env:RILLCDC_MYSQL_URL="mysql://user:pass@127.0.0.1:3306/your_db"
 每行一个 JSON 事件，`op` 取值为 `snapshot` / `insert` / `update` / `delete` / `ddl`：
 
 ```json
-{"event_id":"1f3c881e-8731-51ae-88f1-8cf061b83f61","dedup_key":"demo:demo.t_order:2","version":"binlog.000007:483460","source_id":"demo","schema":"demo","table":"t_order","op":"update","phase":"incremental","binlog_file":"binlog.000007","binlog_pos":483460,"gtid":null,"event_time":"2026-12-07T07:55:17+00:00","pk":2,"changed":["status","amount"],"before":{...},"after":{...}}
+{"event_id":"1f3c881e-8731-51ae-88f1-8cf061b83f61","dedup_key":"demo:demo.t_order:2","version":"binlog.000007:483460","source_id":"demo","schema":"demo","table":"t_order","op":"update","phase":"incremental","binlog_file":"binlog.000007","binlog_pos":483460,"gtid":null,"event_time":"2026-12-07T07:55:17+00:00","pk":2,"changed":["status","amount"],"before":{...},"after":{...},"txn_id":"pos:binlog.000007:483201","txn_seq":1,"txn_size":3}
 ```
 
 字段语义、幂等键规则、`version` 比较算法、类型映射（ENUM/SET/BLOB/DECIMAL/TIMESTAMP）、下游落库建议与已知限制，见 **[docs/downstream.md](docs/downstream.md)**。
@@ -147,7 +147,8 @@ binlog，若不借此刷出事务缓冲，这批行事件会滞留到下一个 `
 
 ## 一致性保证
 
-- 事务内的多个行事件在同一批次写入，下游按 `binlog_file` + `binlog_pos` + `version` 有序消费即可保证单事务原子可见。
+- 事务内的多个行事件在同一批次写入，并共享 `txn_id`、带 `txn_seq`（0 起始）与 `txn_size`（总数）。下游用 `txn_seq == txn_size - 1` 即可判断事务收齐并原子应用，不必依赖「下一条事件是否换了 txn_id」。
+- `txn_id` 形如 `gtid:<uuid>:<gno>`（源库开启 GTID）或 `pos:<binlog_file>:<pos>`（未开启），跨重放稳定。DDL 是单事件事务（`txn_seq=0`、`txn_size=1`）；快照事件没有事务语义，不带这三个字段。
 - 语义为 **at-least-once**：重复运行 snapshot、或重连后重复投递同一事务，都会产生相同 `dedup_key` 的事件，需下游按 `dedup_key` + `version` 去重（详见 docs/downstream.md 第 5、6 节）。
 
 ## 已知限制

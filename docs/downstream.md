@@ -49,6 +49,12 @@
 | `raw_sql` | string | ddl，原始 SQL 文本 |
 | `raw_sql_base64` | string | ddl 且 SQL 非 UTF-8 时出现，base64 编码的原始字节 |
 | `encoding` | string | 出现 `raw_sql_base64` 时固定为 `"base64"` |
+| `txn_id` | string | 事务标识，同一事务内所有事件相同（见 §4） |
+| `txn_seq` | number | 事务内序号，从 0 开始 |
+| `txn_size` | number | 事务内事件总数，配合 `txn_seq` 判断事务是否收齐 |
+
+`txn_id` / `txn_seq` / `txn_size` 只出现在增量阶段的行事件与 DDL 事件上；快照事件
+（`op="snapshot"`）没有事务语义，这三个字段直接缺失。
 
 行数据（`before` / `after`）为 JSON object，字段名与 MySQL 列名一致（snake_case），值类型映射见 §7。
 
@@ -90,15 +96,40 @@
 
 要点：`raw_sql` 保留原始文本（含 `\r\n`、原始大小写），不是规范化 SQL；非 UTF-8 时改用 `raw_sql_base64` + `encoding`。DDL 的 `dedup_key` 带位点，**每条都唯一**。
 
+### 3.4 事务分组（txn_id / txn_seq / txn_size）
+
+上面 §3.2 的样例取自早期版本，不含事务字段；当前版本每个增量行事件与 DDL 事件都会带这三个字段。
+一个 `BEGIN; insert×2; update; COMMIT;` 的事务输出如下（只保留关键字段）：
+
+```json
+{"op":"insert","pk":1,"binlog_pos":647410,"txn_id":"pos:binlog.000007:647273","txn_seq":0,"txn_size":3}
+{"op":"insert","pk":2,"binlog_pos":647545,"txn_id":"pos:binlog.000007:647273","txn_seq":1,"txn_size":3}
+{"op":"update","pk":2,"binlog_pos":647624,"txn_id":"pos:binlog.000007:647273","txn_seq":2,"txn_size":3}
+```
+
+- 三条事件 `txn_id` 相同、`txn_seq` 从 0 递增到 `txn_size - 1`。
+- 事务起始位点 `647273` 就是 `txn_id` 里的那个位置（`BEGIN` 事件的位置），不是第一条行事件的位置。
+- 快照事件不带这三个字段；DDL 是 `txn_seq=0`、`txn_size=1`。
+
 ---
 
 ## 4. 顺序与一致性保证
 
-1. **事务原子性**：一个事务内的所有行事件先缓存，在 Xid 时整批写出并 flush；下游读到的同一事务事件是连续的，不会与其他事务交错。
-2. **位点单调**：输出严格按 binlog 顺序，同一事务内按行序号排列；`version` 随之单调递增。
-3. **checkpoint 语义**：checkpoint 在每个事务提交后落盘（`state/demo-state.json`），保存事务末尾的 file/pos。
-4. **at-least-once**：断线重连从 checkpoint 重放，可能重复输出最后一个已提交事务的事件。因此**下游必须实现幂等**（§5）。
-5. **DDL 后继续消费**：白名单内 DDL 会触发元数据刷新并重建 binlog 流，位点已持久化，不会丢事件；非白名单 DDL 只输出 raw SQL，不影响消费。
+1. **事务原子性**：一个事务内的所有行事件先缓存，在 Xid / COMMIT 时整批写出并 flush；下游读到的同一事务事件是连续的，不会与其他事务交错。
+2. **事务分组**：同一事务的所有事件共享 `txn_id`，并带 `txn_seq`（0 起始）与 `txn_size`（总数）。
+   **判断事务是否完整收齐，用 `txn_seq == txn_size - 1`**，不要用「下一条事件 txn_id 变了」——
+   流末尾或进程停机时永远等不到下一条。
+3. **`txn_id` 的两种形态**：
+   - `gtid:<uuid>:<gno>` —— 源库开启 GTID 时使用。重放、重新快照后都不变，最稳定。
+   - `pos:<binlog_file>:<pos>` —— 未开 GTID 时使用，取事务起始事件的位点。
+
+   只有在 `--from-pos` 落进事务中间时，`txn_id` 才会与首次运行不同（起始位点变了，`txn_seq`
+   也会从 0 而非真实序号开始）。正常从 checkpoint 续传不会出现这种情况。
+4. **DDL 是单事件事务**：`ddl` 事件带 `txn_seq=0`、`txn_size=1`，`txn_id` 指向自身。
+5. **位点单调**：输出严格按 binlog 顺序，同一事务内按 `txn_seq` 排列；`version` 随之单调递增。
+6. **checkpoint 语义**：checkpoint 在每个事务提交后落盘（`state/demo-state.json`），保存事务末尾的 file/pos。因为事件是缓冲到提交才落盘的，正常情况下不会出现「半个事务已写出、位点却已推进」。
+7. **at-least-once**：断线重连从 checkpoint 重放，可能重复输出最后一个已提交事务的事件。因此**下游必须实现幂等**（§5）。
+8. **DDL 后继续消费**：白名单内 DDL 会触发元数据刷新并重建 binlog 流，位点已持久化，不会丢事件；非白名单 DDL 只输出 raw SQL，不影响消费。
 
 ---
 
@@ -227,6 +258,31 @@ for line in tail -f out/events.jsonl [+ 归档文件]:
 - 若下游用 Redis，key 用 `dedup_key`，value 内存 `version`，Lua 脚本内比较后覆盖，保证原子性。
 - 若需要审计/事件溯源，则按 `event_id` 全量 append 到独立日志表，与状态表并存。
 
+### 需要跨表原子时
+
+上面的逐条 upsert 只保证单行幂等，不保证「一个事务里的多张表要么全生效要么全不生效」
+（例如转账：A 减、B 加）。要拿到事务原子性，按 `txn_id` 攒批：
+
+```
+buf = []
+for line in stream:
+    e = json.loads(line)
+    buf.append(e)
+    if e.txn_seq == e.txn_size - 1:      # 事务收齐
+        with db.transaction():
+            for x in buf: apply(x)
+        buf = []
+```
+
+注意三点：
+
+1. **一定要用 `txn_seq == txn_size - 1` 判断收齐**，不要等「下一条事件 txn_id 变了」——
+   流末尾不会有下一条。
+2. 同一 `txn_id` 可能因重连重放而再次出现，`buf` 必须先按 `dedup_key`+`version` 幂等再去重，
+   否则原子批里会带上重复事件（结果仍然正确，但会触发唯一键冲突）。
+3. 单事件事务（`txn_size == 1`）占绝大多数，不要为它引入额外延迟；攒批逻辑应做到
+   `txn_size == 1` 时直接应用。
+
 ---
 
 ## 9. 已知限制与注意事项
@@ -254,6 +310,8 @@ for line in tail -f out/events.jsonl [+ 归档文件]:
 
 - [ ] 解析器能容忍字段缺失（可选字段用 `skip_serializing_if`，不会输出 `"field": null`）
 - [ ] 行事件按 `dedup_key` + `version` 幂等，`version` 用 §6 的规则比较
+- [ ] 需要跨表原子时，按 `txn_id` 攒批并在 `txn_seq == txn_size - 1` 时整体提交（§8）
+- [ ] 快照事件（无 `txn_id`）不会误入攒批逻辑
 - [ ] DDL 按 `event_id` 幂等，append 保留，不写状态表
 - [ ] `delete` 带 `version` 条件，能正确处理"删除后又插入"
 - [ ] 轮转后能读到归档文件（若需要历史），或明确只读活动文件的最新状态

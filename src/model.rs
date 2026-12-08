@@ -33,6 +33,16 @@ pub struct CdcEvent {
     pub raw_sql_base64: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub encoding: Option<String>,
+    /// 事务标识。同一事务内所有事件共享同一值，跨重放稳定，可用于下游分组。
+    /// 快照事件没有事务语义，不输出该字段。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub txn_id: Option<String>,
+    /// 事务内序号，从 0 开始。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub txn_seq: Option<u64>,
+    /// 事务内事件总数。与 `txn_seq` 配合，下游可判断事务是否已收齐并原子应用。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub txn_size: Option<u64>,
 }
 
 impl CdcEvent {
@@ -50,6 +60,23 @@ impl CdcEvent {
 
 pub fn version_of(file: &str, pos: u64) -> String {
     format!("{file}:{pos}")
+}
+
+/// 生成事务标识。
+///
+/// 优先用 GTID：它在重放、重新快照后都保持不变，是事务最稳定的身份。
+/// 源库 `gtid_mode=OFF` 时退化为「事务起始事件的 binlog 位点」——只要从事务边界
+/// 开始读就同样确定；但若用 `--from-pos` 落在一个事务中间，后续事件会拿到不同的
+/// 起始位点，此时同一事务的 `txn_id` 会与首次运行不一致（`txn_seq` 也会从 0 而非
+/// 真实序号开始）。这是有意的取舍：宁可在异常入口下退化，也不引入随机 ID 让重放
+/// 完全无法对齐。
+///
+/// 加 `gtid:` / `pos:` 前缀是为了让两种形态都自解释，不会与彼此混淆。
+pub fn txn_id_of(gtid: Option<&str>, file: &str, pos: u64) -> String {
+    match gtid {
+        Some(gtid) if !gtid.is_empty() => format!("gtid:{gtid}"),
+        _ => format!("pos:{file}:{pos}"),
+    }
 }
 
 /// `event_id` 的 UUID v5 命名空间前缀。
@@ -112,6 +139,39 @@ pub fn object_get<'a>(object: &'a Value, name: &str) -> Option<&'a Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GTID 优先：重放、重新快照后同一事务的 txn_id 不变。
+    #[test]
+    fn txn_id_prefers_gtid() {
+        let id = txn_id_of(
+            Some("3e11fa47-71ca-11e1-9e33-c80aa9429562:42"),
+            "binlog.000001",
+            100,
+        );
+        assert_eq!(id, "gtid:3e11fa47-71ca-11e1-9e33-c80aa9429562:42");
+        // 同样的 GTID 换个位点，仍是同一个事务。
+        assert_eq!(
+            id,
+            txn_id_of(
+                Some("3e11fa47-71ca-11e1-9e33-c80aa9429562:42"),
+                "binlog.000009",
+                999,
+            )
+        );
+    }
+
+    /// 无 GTID 时退化为起始位点；带前缀以便与 gtid 形态区分。
+    #[test]
+    fn txn_id_falls_back_to_position() {
+        assert_eq!(
+            txn_id_of(None, "binlog.000007", 634518),
+            "pos:binlog.000007:634518"
+        );
+        assert_eq!(
+            txn_id_of(Some(""), "binlog.000007", 1),
+            "pos:binlog.000007:1"
+        );
+    }
 
     #[test]
     fn event_id_is_deterministic() {

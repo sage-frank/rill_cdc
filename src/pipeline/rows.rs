@@ -1,0 +1,82 @@
+//! 把 binlog 的 `Rows` 事件解码为 CdcEvent 列表（尚未填充事件 ID 与位点）。
+
+use crate::config::Config;
+use crate::decode::value::{ImageExt, changed_columns};
+use crate::model::{CdcEvent, row_dedup_key, value_to_pk_string};
+use crate::source::metadata::primary_key_name;
+use anyhow::Result;
+use mysql_canal::TableMeta;
+use mysql_replication::BinlogMode;
+use mysql_replication::events::{RowOperation, Rows};
+use serde_json::Value;
+use std::collections::BTreeMap;
+
+pub(crate) fn decode_rows<M>(
+    rows: Rows<'_, M>,
+    config: &Config,
+    meta: &TableMeta,
+    schema: &str,
+    table: &str,
+    file: &str,
+    timestamp: u32,
+) -> Result<Vec<CdcEvent>>
+where
+    M: BinlogMode,
+    for<'a> M::Image<'a>: ImageExt,
+{
+    let pk_name = primary_key_name(meta);
+    let mut events = Vec::new();
+    for row in rows {
+        let row = row?;
+        let (op, before_map, after_map) = match row.operation {
+            RowOperation::Insert { after } => {
+                ("insert", BTreeMap::new(), after.fields_json(meta)?)
+            }
+            RowOperation::Update { before, after } => {
+                ("update", before.fields_json(meta)?, after.fields_json(meta)?)
+            }
+            RowOperation::Delete { before } => {
+                let before_map = before.fields_json(meta)?;
+                ("delete", before_map.clone(), before_map)
+            }
+        };
+        let pk_value = after_map
+            .get(pk_name)
+            .or_else(|| before_map.get(pk_name))
+            .cloned()
+            .unwrap_or(Value::Null);
+        let pk_string = value_to_pk_string(&pk_value);
+        let changed = if op == "delete" {
+            before_map.keys().cloned().collect()
+        } else {
+            changed_columns(&before_map, &after_map)
+        };
+        events.push(CdcEvent {
+            event_id: String::new(),
+            dedup_key: row_dedup_key(&config.source_id, schema, table, &pk_string),
+            version: String::new(),
+            source_id: config.source_id.clone(),
+            schema: schema.into(),
+            table: Some(table.into()),
+            op: op.into(),
+            phase: "incremental".into(),
+            binlog_file: file.into(),
+            binlog_pos: 0,
+            event_time: CdcEvent::event_time_from_timestamp(timestamp),
+            pk: Some(pk_value),
+            changed: Some(changed),
+            before: if op == "insert" {
+                None
+            } else {
+                Some(serde_json::to_value(&before_map)?)
+            },
+            after: if op == "delete" {
+                None
+            } else {
+                Some(serde_json::to_value(&after_map)?)
+            },
+            ..Default::default()
+        });
+    }
+    Ok(events)
+}

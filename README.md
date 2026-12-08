@@ -89,7 +89,7 @@ $env:RILLCDC_MYSQL_URL="mysql://user:pass@127.0.0.1:3306/your_db"
 {"event_id":"1f3c881e-8731-51ae-88f1-8cf061b83f61","dedup_key":"demo:demo.t_region:2","version":"binlog.000007:483460","source_id":"demo","schema":"demo","table":"t_region","op":"delete","phase":"incremental","binlog_file":"binlog.000007","binlog_pos":483460,"gtid":null,"event_time":"2026-12-07T07:55:17+00:00","pk":2,"changed":["area_name","city"],"before":{...}}
 ```
 
-字段语义、幂等键规则、`version` 比较算法、类型映射（ENUM/SET/BLOB/DECIMAL/TIMESTAMP）、下游落库建议与已知限制，见 **[DOWNSTREAM.md](DOWNSTREAM.md)**。
+字段语义、幂等键规则、`version` 比较算法、类型映射（ENUM/SET/BLOB/DECIMAL/TIMESTAMP）、下游落库建议与已知限制，见 **[docs/downstream.md](docs/downstream.md)**。
 
 ## 指标
 
@@ -104,7 +104,7 @@ $env:RILLCDC_MYSQL_URL="mysql://user:pass@127.0.0.1:3306/your_db"
 ## 一致性保证
 
 - 事务内的多个行事件在同一批次写入，下游按 `binlog_file` + `binlog_pos` + `version` 有序消费即可保证单事务原子可见。
-- 语义为 **at-least-once**：重复运行 snapshot、或重连后重复投递同一事务，都会产生相同 `dedup_key` 的事件，需下游按 `dedup_key` + `version` 去重（详见 DOWNSTREAM.md 第 5、6 节）。
+- 语义为 **at-least-once**：重复运行 snapshot、或重连后重复投递同一事务，都会产生相同 `dedup_key` 的事件，需下游按 `dedup_key` + `version` 去重（详见 docs/downstream.md 第 5、6 节）。
 
 ## 已知限制
 
@@ -118,20 +118,34 @@ $env:RILLCDC_MYSQL_URL="mysql://user:pass@127.0.0.1:3306/your_db"
 
 ```
 src/
-  main.rs         CLI 入口、状态重置与位点校验
-  config.rs       配置解析与默认值
-  preflight.rs    上线前自检
-  snapshot.rs     全量快照（keyset 分页 + 一致性位点）
-  incremental.rs  增量主循环（binlog 拉取、事务缓冲、DDL 处理）
-  txn_buffer.rs   事务事件缓冲（内存 + spill）
-  ddl.rs          DDL 解析与元数据刷新决策
-  schema.rs       表结构/元数据、GTID 位点映射
-  temporal.rs     MySQL 时间类型解码（DATE/DATETIME2/TIMESTAMP2/TIME2）
-  checkpoint.rs   位点与元数据持久化
-  gtid.rs         GTID 集合合并
-  sink.rs         JSONL 输出与文件轮转
-  metrics.rs      Prometheus 指标
-  model.rs        事件模型与幂等键生成
+  main.rs            可执行入口（仅调用 cli::run，便于 tests/ 覆盖内部模块）
+  lib.rs             模块树与分层约定
+  cli.rs             CLI 参数解析与子命令编排
+  config.rs          配置解析与默认值
+  model.rs           事件模型与幂等键生成
+  metrics.rs         Prometheus 指标
+  preflight.rs       上线前自检
+  snapshot.rs        全量快照（keyset 分页 + 一致性位点）
+  state.rs           位点/元数据持久化、位点校验、状态重置
+  sink.rs            JSONL 输出与文件轮转
+  source/            唯一与 MySQL 打交道的层
+    conn.rs          会话变量 / master status / binlog 列表 / sqlx 取值辅助
+    metadata.rs      表结构元数据、SQL 片段拼装
+    binlog_pos.rs    GTID → binlog 位点映射
+  decode/            纯解码层（无 IO、无 async，可脱离数据库单测）
+    temporal.rs      MySQL 时间类型（DATE/DATETIME2/TIMESTAMP2/TIME2）
+    value.rs         binlog 字段值 → JSON
+    gtid_set.rs      GTID 集合合并
+  ddl/
+    mod.rs           DDL 语句解析（去注释、拆语句、提取表名）
+    decide.rs        DDL 处理决策（是否输出、是否刷新元数据）
+  pipeline/
+    mod.rs           增量编排：worker 循环 + DDL 后元数据刷新
+    stream.rs        binlog 读循环与重连
+    rows.rs          Rows 事件 → CdcEvent
+    txn.rs           事务事件缓冲（内存 + spill）
+tests/               集成测试（只依赖公开 API）
+docs/downstream.md   下游消费对接文档
 ```
 
 ## 许可

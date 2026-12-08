@@ -1,4 +1,5 @@
 use crate::config::Config;
+use anyhow::bail;
 use anyhow::{Context, Result};
 use mysql_canal::engine::checkpoint::State;
 use mysql_canal::{ColumnMeta, TableMeta};
@@ -109,4 +110,62 @@ pub fn column_meta(
         datetime_precision,
         extra,
     }
+}
+
+/// 纯逻辑：校验给定位点是否仍在可用 binlog 集合内。抽出来便于单测覆盖 purge 场景。
+pub fn check_position(logs: &[(String, u64)], file: &str, pos: u64) -> Result<()> {
+    let available = logs.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
+    let size = logs
+        .iter()
+        .find(|(name, _)| name == file)
+        .map(|(_, size)| *size)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "checkpoint binlog {file} is no longer available (purged or rotated); \
+                 available binlogs: {:?}. Re-run `rillcdc snapshot` to rebuild from a full snapshot, \
+                 or pass `--from-pos` to start from a known position.",
+                available
+            )
+        })?;
+    if pos > size {
+        bail!(
+            "checkpoint position {pos} is beyond binlog {file} size {size}; \
+             the checkpoint may be corrupt. Re-run `rillcdc snapshot` or pass `--from-pos`."
+        );
+    }
+    Ok(())
+}
+
+fn backup_file_if_exists(path: &str) -> Result<()> {
+    let path = Path::new(path);
+    if path.exists() {
+        let backup = path.with_extension("json.bak");
+        std::fs::copy(path, &backup)
+            .with_context(|| format!("backup state file to {}", backup.display()))?;
+        tracing::info!(target: "rill_cdc::state", path = %backup.display(), "state backed up");
+    }
+    Ok(())
+}
+
+/// `--reset-state`：备份并删除全部状态文件（checkpoint、GTID、bootstrap）。
+/// 删除 bootstrap 会强制下一次 snapshot 生成新的 snapshot_id，避免重复快照复用
+/// 旧 ID 造成下游 event_id 冲突。删除后由 start 模式重新决定起点。
+pub fn reset_state_files(config: &Config) -> Result<()> {
+    for path in [
+        &config.state_file,
+        &config.gtid_file,
+        &config.bootstrap_file,
+    ] {
+        backup_file_if_exists(path)?;
+        match std::fs::remove_file(path) {
+            Ok(()) => {
+                tracing::info!(target: "rill_cdc::state", path = %path, "removed for reset")
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(anyhow::anyhow!("remove {path} for reset: {error}"));
+            }
+        }
+    }
+    Ok(())
 }

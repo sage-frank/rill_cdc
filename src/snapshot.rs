@@ -1,11 +1,13 @@
-use crate::checkpoint::{BootstrapState, load_bootstrap, load_state, new_state, save_bootstrap, save_state};
+use crate::source::conn::{fetch_master_status};
+use crate::source::metadata::{
+    fetch_table_meta, fetch_tables_in_scope, json_object_sql, primary_key_name, quote_ident,
+};
+use crate::state::{
+    BootstrapState, load_bootstrap, load_state, new_state, save_bootstrap, save_state,
+};
 use crate::config::Config;
 use crate::model::{
     CdcEvent, row_dedup_key, snapshot_event_id, value_to_pk_string, version_of,
-};
-use crate::schema::{
-    fetch_master_status, fetch_table_meta, fetch_tables_in_scope, json_object_sql, primary_key_name,
-    quote_ident,
 };
 use crate::sink::JsonlSink;
 use anyhow::{Context, Result};

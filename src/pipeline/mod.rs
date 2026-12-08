@@ -1,0 +1,132 @@
+//! 增量流水线：编排 worker、驱动读循环、处理 DDL 后的元数据刷新。
+
+pub mod errors;
+pub mod rows;
+pub mod stream;
+pub mod txn;
+
+use crate::config::Config;
+use crate::ddl::decide::RefreshRequest;
+use crate::metrics::Metrics;
+use crate::pipeline::stream::run_blocking;
+use crate::sink::JsonlSink;
+use crate::state::save_state;
+use anyhow::{Context, Result};
+use mysql_canal::TableMeta;
+use crate::decode::gtid_set::GtidState;
+use mysql_canal::engine::checkpoint::State;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+
+pub type TableKey = (String, String);
+
+pub struct StreamOutcome {
+    pub sink: JsonlSink,
+    pub state: State,
+    pub gtid: GtidState,
+    pub refresh: Option<RefreshRequest>,
+    pub ended: bool,
+}
+
+pub(crate) fn commit_gtid(
+    gtid_state: &mut GtidState,
+    current_gtid: &Option<String>,
+    gtid_file: &str,
+) -> Result<()> {
+    if let Some(gtid) = current_gtid {
+        if let Some((uuid, gno)) = gtid.rsplit_once(':') {
+            if let Ok(gno) = gno.parse::<i64>() {
+                gtid_state.executed_set =
+                    crate::decode::gtid_set::append_gtid(&gtid_state.executed_set, uuid, gno);
+                gtid_state.last_gtid = Some(gtid.clone());
+                crate::decode::gtid_set::save_gtid_state(gtid_state, gtid_file)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub async fn run(
+    config: &Config,
+    state: State,
+    gtid_state: GtidState,
+    mut sink: JsonlSink,
+    pool: &sqlx::mysql::MySqlPool,
+    once: bool,
+    stop: Arc<AtomicBool>,
+    metrics: Arc<Metrics>,
+) -> Result<()> {
+    let mut state = state;
+    let mut gtid_state = gtid_state;
+    let mut refresh: Option<RefreshRequest>;
+    loop {
+        let metas: HashMap<TableKey, TableMeta> = state
+            .tables
+            .iter()
+            .map(|t| ((t.schema.clone(), t.table.clone()), t.clone()))
+            .collect();
+        let run_config = config.clone();
+        let run_state = state.clone();
+        let run_gtid = gtid_state.clone();
+        let run_stop = Arc::clone(&stop);
+        let run_metrics = Arc::clone(&metrics);
+        let outcome = tokio::task::spawn_blocking(move || {
+            run_blocking(run_config, run_state, run_gtid, metas, sink, once, run_stop, run_metrics)
+        })
+        .await
+        .context("binlog worker task failed")??;
+        sink = outcome.sink;
+        state = outcome.state;
+        gtid_state = outcome.gtid;
+        refresh = outcome.refresh;
+        if let Some(req) = refresh.take() {
+            // 先移除旧元数据：即使刷新失败也不能让旧 schema 继续错误解码新行。
+            state.tables.retain(|t| !(t.schema == req.schema && t.table == req.table));
+            // RENAME TABLE：旧表已不存在，一并移除其元数据，避免残留导致错乱。
+            if let Some((old_schema, old_table)) = &req.old_table {
+                state
+                    .tables
+                    .retain(|t| !(t.schema == *old_schema && t.table == *old_table));
+            }
+            if req.ddl_type != "drop_table" {
+                match crate::source::metadata::fetch_table_meta(pool, &req.schema, &req.table).await {
+                    Ok(meta) => state.tables.push(meta),
+                    Err(error) => {
+                        // 典型场景：include 模式下新建的表没有单列主键，无法生成稳定 dedup_key。
+                        // 只警告并跳过该表，绝不能终止常驻进程（否则一条 DDL 就能打挂 CDC）。
+                        tracing::warn!(
+                            target: "rill_cdc::ddl",
+                            schema = %req.schema,
+                            table = %req.table,
+                            ddl_type = %req.ddl_type,
+                            %error,
+                            "metadata refresh failed after DDL; table will not be decoded until it is fixed"
+                        );
+                    }
+                }
+            }
+            save_state(&state, &config.state_file)?;
+            tracing::info!(
+                target: "rill_cdc::ddl",
+                schema = %req.schema,
+                table = %req.table,
+                ddl_type = %req.ddl_type,
+                "metadata refresh completed after DDL"
+            );
+            continue;
+        }
+        if outcome.ended || stop.load(Ordering::Relaxed) {
+            break;
+        }
+        // worker 正常返回但既无刷新请求、也未结束/停止，属于非预期路径。
+        // 明确记录，避免再次出现"进程静默退出却无从排查"。
+        tracing::warn!(
+            target: "rill_cdc::worker",
+            "worker exited without refresh/end/stop; stopping consumer"
+        );
+        break;
+    }
+    Ok(())
+}

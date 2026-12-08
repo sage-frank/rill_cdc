@@ -1,5 +1,6 @@
 use crate::config::Config;
-use crate::schema::{fetch_tables_in_scope, fetch_table_meta, fetch_variables};
+use crate::source::conn::fetch_variables;
+use crate::source::metadata::{fetch_table_meta, fetch_tables_in_scope};
 use anyhow::{Result, bail};
 use mysql_canal::TableMeta;
 use sqlx::mysql::MySqlPool;

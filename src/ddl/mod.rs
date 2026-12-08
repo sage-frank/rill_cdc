@@ -1,6 +1,8 @@
 //! DDL 语句解析：去注释、拆多语句、提取 ddl_type 与表名。
 //! 只用于输出事件与刷新元数据；原始 SQL 始终原样保留在事件里。
 
+pub mod decide;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DdlParse {
     pub ddl_type: String,

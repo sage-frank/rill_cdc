@@ -90,7 +90,12 @@ impl Config {
     pub fn accepts(&self, schema: &str, table: &str) -> bool {
         let schema = normalize_identifier(schema);
         let table = normalize_identifier(table);
-        if !self.selection.schemas().iter().any(|s| normalize_identifier(s) == schema) {
+        if !self
+            .selection
+            .schemas()
+            .iter()
+            .any(|s| normalize_identifier(s) == schema)
+        {
             return false;
         }
         match &self.selection {
@@ -209,7 +214,13 @@ impl Selection {
     }
 
     pub fn include_non_transactional(&self) -> bool {
-        matches!(self, Self::All { include_non_transactional: true, .. })
+        matches!(
+            self,
+            Self::All {
+                include_non_transactional: true,
+                ..
+            }
+        )
     }
 }
 
@@ -288,13 +299,15 @@ mod tests {
 
     #[test]
     fn include_mode_filters_tables() {
-        let mut config = Config::default();
-        config.selection = Selection::Include {
-            schemas: vec!["demo".into()],
-            tables: vec![TableSelector {
-                schema: "demo".into(),
-                table: "t_order".into(),
-            }],
+        let config = Config {
+            selection: Selection::Include {
+                schemas: vec!["demo".into()],
+                tables: vec![TableSelector {
+                    schema: "demo".into(),
+                    table: "t_order".into(),
+                }],
+            },
+            ..Config::default()
         };
         assert!(config.accepts("demo", "t_order"));
         assert!(!config.accepts("demo", "t_user"));

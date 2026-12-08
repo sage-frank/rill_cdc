@@ -72,7 +72,10 @@ pub(crate) fn decide_ddl(
     } else {
         None
     };
-    DdlDecision { emit_event, refresh }
+    DdlDecision {
+        emit_event,
+        refresh,
+    }
 }
 
 #[cfg(test)]
@@ -114,14 +117,38 @@ mod tests {
 
         // 非白名单表的 DDL：不输出、不刷新 → 不退出 worker
         let d = decide_ddl(&config, "demo", "alter_table", &Some("t_user".into()), None);
-        assert_eq!(d, DdlDecision { emit_event: false, refresh: None });
+        assert_eq!(
+            d,
+            DdlDecision {
+                emit_event: false,
+                refresh: None
+            }
+        );
 
         // 其他 schema 的 DDL：不输出、不刷新 → 不退出 worker
-        let d = decide_ddl(&config, "other_db", "alter_table", &Some("t_menus".into()), None);
-        assert_eq!(d, DdlDecision { emit_event: false, refresh: None });
+        let d = decide_ddl(
+            &config,
+            "other_db",
+            "alter_table",
+            &Some("t_menus".into()),
+            None,
+        );
+        assert_eq!(
+            d,
+            DdlDecision {
+                emit_event: false,
+                refresh: None
+            }
+        );
 
         // 白名单表的 DDL：输出 + 刷新 → 退出 worker 以重建流
-        let d = decide_ddl(&config, "demo", "alter_table", &Some("t_menus".into()), None);
+        let d = decide_ddl(
+            &config,
+            "demo",
+            "alter_table",
+            &Some("t_menus".into()),
+            None,
+        );
         assert!(d.emit_event);
         assert_eq!(
             d.refresh,
@@ -135,7 +162,13 @@ mod tests {
 
         // 表名解析失败（如 CREATE DATABASE）：保守输出 raw SQL，但不刷新 → 不退出 worker
         let d = decide_ddl(&config, "demo", "unknown", &None, None);
-        assert_eq!(d, DdlDecision { emit_event: true, refresh: None });
+        assert_eq!(
+            d,
+            DdlDecision {
+                emit_event: true,
+                refresh: None
+            }
+        );
 
         // RENAME TABLE：新表名必须在白名单内才会触发 refresh，且携带旧表供 run() 清理。
         let d = decide_ddl(

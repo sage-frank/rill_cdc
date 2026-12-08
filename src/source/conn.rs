@@ -29,9 +29,7 @@ pub(crate) fn decode_u64(row: &sqlx::mysql::MySqlRow, index: usize) -> Result<u6
         return Ok(value);
     }
     let value: i64 = row.try_get(index)?;
-    value
-        .try_into()
-        .context("negative value decoded as u64")
+    value.try_into().context("negative value decoded as u64")
 }
 
 pub(crate) fn decode_opt_u64(row: &sqlx::mysql::MySqlRow, index: usize) -> Result<Option<u64>> {

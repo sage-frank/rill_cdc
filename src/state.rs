@@ -62,7 +62,9 @@ pub fn load_bootstrap(path: &str) -> Result<Option<BootstrapState>> {
     }
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("read bootstrap file {}", path.display()))?;
-    Ok(Some(serde_json::from_str(&text).context("parse bootstrap file")?))
+    Ok(Some(
+        serde_json::from_str(&text).context("parse bootstrap file")?,
+    ))
 }
 
 pub fn save_bootstrap(state: &BootstrapState, path: &str) -> Result<()> {
@@ -84,6 +86,11 @@ pub fn save_bootstrap(state: &BootstrapState, path: &str) -> Result<()> {
     Ok(())
 }
 
+/// 把 `information_schema.columns` 的一行组装成 [`ColumnMeta`]。
+///
+/// 参数与查询列一一对应，保持"一行入参 → 一个结构体"的直白映射，
+/// 便于对照 SQL 核对；拆成结构体反而要多写一层转换。故放行 `too_many_arguments`。
+#[allow(clippy::too_many_arguments)]
 pub fn column_meta(
     name: String,
     data_type: String,

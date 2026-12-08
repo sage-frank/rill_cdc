@@ -105,9 +105,36 @@ mod tests {
 
     #[test]
     fn event_id_is_deterministic() {
-        let a = row_event_id("src", "incremental", "binlog.000001", 1234, 2, "update", "42");
-        let b = row_event_id("src", "incremental", "binlog.000001", 1234, 2, "update", "42");
+        let a = row_event_id(
+            "src",
+            "incremental",
+            "binlog.000001",
+            1234,
+            2,
+            "update",
+            "42",
+        );
+        let b = row_event_id(
+            "src",
+            "incremental",
+            "binlog.000001",
+            1234,
+            2,
+            "update",
+            "42",
+        );
         assert_eq!(a, b);
-        assert_ne!(a, row_event_id("src", "incremental", "binlog.000001", 1234, 3, "update", "42"));
+        assert_ne!(
+            a,
+            row_event_id(
+                "src",
+                "incremental",
+                "binlog.000001",
+                1234,
+                3,
+                "update",
+                "42"
+            )
+        );
     }
 }

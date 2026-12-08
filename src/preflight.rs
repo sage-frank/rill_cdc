@@ -38,10 +38,13 @@ pub async fn run_preflight(config: &Config, pool: &MySqlPool) -> Result<()> {
     if !image.eq_ignore_ascii_case(expected) {
         bail!("binlog_row_image is {image}, config expects {expected}");
     }
-    if let Some(server_id) = vars.get("server_id") {
-        if server_id.parse::<u32>().ok() == Some(config.server_id) {
-            bail!("server_id {} conflicts with upstream server", config.server_id);
-        }
+    if let Some(server_id) = vars.get("server_id")
+        && server_id.parse::<u32>().ok() == Some(config.server_id)
+    {
+        bail!(
+            "server_id {} conflicts with upstream server",
+            config.server_id
+        );
     }
 
     let tables = fetch_tables_in_scope(pool, config).await?;

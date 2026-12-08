@@ -6,9 +6,7 @@
 use anyhow::Result;
 use base64::Engine;
 use mysql_canal::TableMeta;
-use mysql_replication::events::{
-    CompleteImage, Field, RowValue, SparseImage,
-};
+use mysql_replication::events::{CompleteImage, Field, RowValue, SparseImage};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -184,7 +182,10 @@ pub(crate) fn decode_name(bytes: &[u8]) -> String {
     String::from_utf8_lossy(&bytes[..end]).into_owned()
 }
 
-pub(crate) fn changed_columns(before: &BTreeMap<String, Value>, after: &BTreeMap<String, Value>) -> Vec<String> {
+pub(crate) fn changed_columns(
+    before: &BTreeMap<String, Value>,
+    after: &BTreeMap<String, Value>,
+) -> Vec<String> {
     after
         .keys()
         .filter(|k| before.get(*k) != after.get(*k))

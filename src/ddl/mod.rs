@@ -179,8 +179,8 @@ fn parse_ident_token(input: &str) -> Option<(String, &str)> {
     if s.is_empty() {
         return None;
     }
-    if s.starts_with('`') {
-        let end = s[1..].find('`')? + 1;
+    if let Some(rest) = s.strip_prefix('`') {
+        let end = rest.find('`')? + 1;
         Some((s[..=end].to_string(), &s[end + 1..]))
     } else {
         let end = s
@@ -202,8 +202,8 @@ fn unquote(token: &str) -> String {
 fn parse_qualified_ident(input: &str) -> Option<(Option<String>, String)> {
     let (first, rest) = parse_ident_token(input)?;
     let after = rest.trim_start();
-    if after.starts_with('.') {
-        let (second, _) = parse_ident_token(&after[1..])?;
+    if let Some(after_dot) = after.strip_prefix('.') {
+        let (second, _) = parse_ident_token(after_dot)?;
         Some((Some(unquote(&first)), unquote(&second)))
     } else {
         Some((None, unquote(&first)))
@@ -270,16 +270,16 @@ pub fn parse_single_ddl(sql: &str) -> Option<DdlParse> {
 
     let Some(rest) = after_keyword(&cleaned, "TABLE") else {
         // CREATE/DROP INDEX 没有 TABLE 关键字，尝试解析 ON <table>。
-        if ddl_type == "index" {
-            if let Some(on_rest) = after_keyword(&cleaned, "ON") {
-                let (schema, table) = parse_qualified_ident(skip_if_exists(on_rest))?;
-                return Some(DdlParse {
-                    ddl_type: ddl_type.into(),
-                    schema,
-                    table: Some(table),
-                    old_table: None,
-                });
-            }
+        if ddl_type == "index"
+            && let Some(on_rest) = after_keyword(&cleaned, "ON")
+        {
+            let (schema, table) = parse_qualified_ident(skip_if_exists(on_rest))?;
+            return Some(DdlParse {
+                ddl_type: ddl_type.into(),
+                schema,
+                table: Some(table),
+                old_table: None,
+            });
         }
         return Some(DdlParse {
             ddl_type: ddl_type.into(),
@@ -293,19 +293,18 @@ pub fn parse_single_ddl(sql: &str) -> Option<DdlParse> {
     let (schema, mut table) = parse_qualified_ident(rest)?;
 
     // RENAME TABLE old TO new：刷新新表元数据，同时记录旧表以便清理其元数据。
-    if ddl_type == "rename_table" {
-        if let Some(to_rest) = after_keyword(rest, "TO") {
-            if let Some((new_schema, new_table)) = parse_qualified_ident(to_rest) {
-                let old_table = Some((schema.clone(), table.clone()));
-                table = new_table;
-                return Some(DdlParse {
-                    ddl_type: ddl_type.into(),
-                    schema: new_schema.or(schema),
-                    table: Some(table),
-                    old_table,
-                });
-            }
-        }
+    if ddl_type == "rename_table"
+        && let Some(to_rest) = after_keyword(rest, "TO")
+        && let Some((new_schema, new_table)) = parse_qualified_ident(to_rest)
+    {
+        let old_table = Some((schema.clone(), table.clone()));
+        table = new_table;
+        return Some(DdlParse {
+            ddl_type: ddl_type.into(),
+            schema: new_schema.or(schema),
+            table: Some(table),
+            old_table,
+        });
     }
 
     Some(DdlParse {
@@ -329,10 +328,9 @@ pub fn parse_ddl(sql: &str) -> Option<DdlParse> {
         if ["ALTER", "CREATE", "DROP", "RENAME", "TRUNCATE"]
             .iter()
             .any(|k| upper.starts_with(k))
+            && let Some(parsed) = parse_single_ddl(trimmed)
         {
-            if let Some(parsed) = parse_single_ddl(trimmed) {
-                return Some(parsed);
-            }
+            return Some(parsed);
         }
     }
     None

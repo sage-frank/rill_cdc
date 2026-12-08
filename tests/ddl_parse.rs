@@ -22,8 +22,5 @@ fn rename_table_keeps_both_old_and_new_name() {
     let parsed = parse_ddl("RENAME TABLE `t_old` TO `t_new`").unwrap();
     assert_eq!(parsed.ddl_type, "rename_table");
     assert_eq!(parsed.table.as_deref(), Some("t_new"));
-    assert_eq!(
-        parsed.old_table,
-        Some((None, "t_old".to_string()))
-    );
+    assert_eq!(parsed.old_table, Some((None, "t_old".to_string())));
 }

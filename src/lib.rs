@@ -12,8 +12,8 @@
 
 pub mod cli;
 pub mod config;
-pub mod decode;
 pub mod ddl;
+pub mod decode;
 pub mod metrics;
 pub mod model;
 pub mod pipeline;

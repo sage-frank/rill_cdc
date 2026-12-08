@@ -74,9 +74,8 @@ impl TxnBuffer {
     }
 
     fn spill(&mut self) -> Result<()> {
-        std::fs::create_dir_all(&self.spill_dir).with_context(|| {
-            format!("create spill directory {}", self.spill_dir.display())
-        })?;
+        std::fs::create_dir_all(&self.spill_dir)
+            .with_context(|| format!("create spill directory {}", self.spill_dir.display()))?;
         let path = self.spill_dir.join(format!(
             "rillcdc-txn-{}-{}.jsonl",
             std::process::id(),
@@ -121,8 +120,7 @@ impl TxnBuffer {
                 if line.trim().is_empty() {
                     continue;
                 }
-                let event: CdcEvent =
-                    serde_json::from_str(&line).context("parse spilled event")?;
+                let event: CdcEvent = serde_json::from_str(&line).context("parse spilled event")?;
                 emit(&event)?;
             }
             std::fs::remove_file(&path)
@@ -142,11 +140,11 @@ impl TxnBuffer {
         if let Some(writer) = self.spill_writer.take() {
             drop(writer);
         }
-        if let Some(path) = self.spill_path.take() {
-            if path.exists() {
-                std::fs::remove_file(&path)
-                    .with_context(|| format!("remove spill file {}", path.display()))?;
-            }
+        if let Some(path) = self.spill_path.take()
+            && path.exists()
+        {
+            std::fs::remove_file(&path)
+                .with_context(|| format!("remove spill file {}", path.display()))?;
         }
         self.memory.clear();
         self.memory_bytes = 0;
@@ -184,11 +182,12 @@ mod tests {
         buffer.push(&sample_event("insert")).unwrap();
         buffer.push(&sample_event("update")).unwrap();
         let mut ops = Vec::new();
-        buffer.drain(|e| {
-            ops.push(e.op.clone());
-            Ok(())
-        })
-        .unwrap();
+        buffer
+            .drain(|e| {
+                ops.push(e.op.clone());
+                Ok(())
+            })
+            .unwrap();
         assert_eq!(ops, vec!["insert", "update"]);
         assert!(buffer.is_empty());
     }
@@ -207,11 +206,12 @@ mod tests {
         buffer.push(&sample_event("delete")).unwrap();
         assert!(buffer.spilled());
         let mut ops = Vec::new();
-        buffer.drain(|e| {
-            ops.push(e.op.clone());
-            Ok(())
-        })
-        .unwrap();
+        buffer
+            .drain(|e| {
+                ops.push(e.op.clone());
+                Ok(())
+            })
+            .unwrap();
         assert_eq!(ops, vec!["insert", "update", "delete"]);
         assert!(!buffer.spill_path.clone().unwrap_or_default().exists());
     }

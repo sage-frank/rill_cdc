@@ -12,8 +12,22 @@ use std::path::Path;
 pub fn sid_to_uuid(sid: &[u8; 16]) -> String {
     format!(
         "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        sid[0], sid[1], sid[2], sid[3], sid[4], sid[5], sid[6], sid[7],
-        sid[8], sid[9], sid[10], sid[11], sid[12], sid[13], sid[14], sid[15]
+        sid[0],
+        sid[1],
+        sid[2],
+        sid[3],
+        sid[4],
+        sid[5],
+        sid[6],
+        sid[7],
+        sid[8],
+        sid[9],
+        sid[10],
+        sid[11],
+        sid[12],
+        sid[13],
+        sid[14],
+        sid[15]
     )
 }
 
@@ -107,7 +121,10 @@ pub fn append_gtid(set: &str, uuid: &str, gno: i64) -> String {
             .or_default()
             .push((start, end));
     }
-    by_uuid.entry(uuid.to_string()).or_default().push((gno, gno));
+    by_uuid
+        .entry(uuid.to_string())
+        .or_default()
+        .push((gno, gno));
 
     // 每个 uuid 内：排序 + 合并相邻/重叠区间。
     let mut out = Vec::new();

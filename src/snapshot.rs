@@ -1,15 +1,13 @@
-use crate::source::conn::{fetch_master_status};
+use crate::config::Config;
+use crate::model::{CdcEvent, row_dedup_key, snapshot_event_id, value_to_pk_string, version_of};
+use crate::sink::JsonlSink;
+use crate::source::conn::fetch_master_status;
 use crate::source::metadata::{
     fetch_table_meta, fetch_tables_in_scope, json_object_sql, primary_key_name, quote_ident,
 };
 use crate::state::{
     BootstrapState, load_bootstrap, load_state, new_state, save_bootstrap, save_state,
 };
-use crate::config::Config;
-use crate::model::{
-    CdcEvent, row_dedup_key, snapshot_event_id, value_to_pk_string, version_of,
-};
-use crate::sink::JsonlSink;
 use anyhow::{Context, Result};
 use mysql_canal::TableMeta;
 use sqlx::{Connection, MySqlConnection, Row};
@@ -61,12 +59,7 @@ pub async fn run_snapshot(config: &Config, sink: &mut JsonlSink) -> Result<()> {
     for (schema, table) in tables {
         let meta = match fetch_table_meta(&mut conn, &schema, &table).await {
             Ok(meta) => meta,
-            Err(error)
-                if !matches!(
-                    config.selection,
-                    crate::config::Selection::Include { .. }
-                ) =>
-            {
+            Err(error) if !matches!(config.selection, crate::config::Selection::Include { .. }) => {
                 tracing::warn!(
                     target: "rill_cdc::snapshot",
                     table = %format!("{schema}.{table}"),
@@ -86,7 +79,9 @@ pub async fn run_snapshot(config: &Config, sink: &mut JsonlSink) -> Result<()> {
         loop {
             let (sql, bound_pk) = match &last_pk {
                 None => (
-                    format!("SELECT {json_sql} AS row_json FROM {table_ref} ORDER BY {pk_ref} LIMIT ?"),
+                    format!(
+                        "SELECT {json_sql} AS row_json FROM {table_ref} ORDER BY {pk_ref} LIMIT ?"
+                    ),
                     None,
                 ),
                 Some(pk) => (

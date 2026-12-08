@@ -13,6 +13,9 @@
 .env
 .env.*
 
+# 本地实跑配置（含真实库名与路径），模板见 config.example.toml
+/config.toml
+
 # 编辑器 / 系统
 .idea/
 .vscode/

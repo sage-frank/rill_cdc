@@ -29,12 +29,12 @@ where
     for row in rows {
         let row = row?;
         let (op, before_map, after_map) = match row.operation {
-            RowOperation::Insert { after } => {
-                ("insert", BTreeMap::new(), after.fields_json(meta)?)
-            }
-            RowOperation::Update { before, after } => {
-                ("update", before.fields_json(meta)?, after.fields_json(meta)?)
-            }
+            RowOperation::Insert { after } => ("insert", BTreeMap::new(), after.fields_json(meta)?),
+            RowOperation::Update { before, after } => (
+                "update",
+                before.fields_json(meta)?,
+                after.fields_json(meta)?,
+            ),
             RowOperation::Delete { before } => {
                 let before_map = before.fields_json(meta)?;
                 ("delete", before_map.clone(), before_map)

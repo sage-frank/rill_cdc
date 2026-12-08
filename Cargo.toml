@@ -2,6 +2,11 @@
 name = "rill_cdc"
 version = "0.1.0"
 edition = "2024"
+# edition 2024 的 let-chains 语法在 1.88 稳定，代码中大量使用（见 ddl/ 与 pipeline/）。
+rust-version = "1.88"
+description = "MySQL binlog 实时 CDC：行级变更与 DDL 事件以 JSONL 追加输出"
+# 这是可执行的同步工具，不发布到 crates.io。
+publish = false
 
 [dependencies]
 tokio = { version = "1", features = ["full"] }
@@ -22,3 +27,13 @@ mysql-canal = "2.2.1"
 # 直接依赖用于提取 MySQL server 错误码（如 1236 = binlog purged），
 # 与 mysql-replication 共用同一版本，不引入新传递依赖。
 mysql = { version = "28", default-features = false, features = ["minimal-rust", "binlog"] }
+
+# 统一 lint 策略：本地 `cargo clippy` 与 CI 行为一致。
+[lints.rust]
+# 本项目无 unsafe 需求；一旦出现即需要显式评审，而不是悄悄混入。
+unsafe_code = "forbid"
+
+[lints.clippy]
+# 调试残留不应进入提交。
+dbg_macro = "deny"
+todo = "deny"

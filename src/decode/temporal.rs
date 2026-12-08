@@ -3,8 +3,8 @@
 //! 参考 go-mysql replication/row_event.go 与本仓库 crate 的 ColumnDefinition。
 use mysql_replication::events::ColumnType;
 
-const DATETIMEF_INT_OFS: i64 = 0x8000_0000_00;
-const TIMEF_INT_OFS: i64 = 0x80_0000;
+const DATETIMEF_INT_OFS: i64 = 0x0080_0000_0000;
+const TIMEF_INT_OFS: i64 = 0x0080_0000;
 const TIMEF_OFS: i64 = 0x8000_0000_0000;
 
 /// 大端定长整数（MySQL packed temporal 用大端）。
@@ -27,7 +27,7 @@ fn le_fixed(bytes: &[u8]) -> i64 {
 
 /// 小数秒字节数 = (fsp + 1) / 2。
 fn frac_len(fsp: u8) -> usize {
-    usize::from((u16::from(fsp) + 1) / 2)
+    usize::from(u16::from(fsp).div_ceil(2))
 }
 
 /// 从 packed 字节中提取微秒。offset 为整数部分之后的起始下标。
@@ -45,6 +45,11 @@ fn frac_micros(bytes: &[u8], fsp: u8, offset: usize) -> i64 {
     }
 }
 
+/// 把 MySQL 位布局拆出的年月日时分秒拼成字符串。
+///
+/// 参数即 `DATETIME2` ／ `TIMESTAMP2` 的位段分解结果，逐个再包成结构体只会
+/// 在调用点上多加一层无意义的包装，故此处放行 `too_many_arguments`。
+#[allow(clippy::too_many_arguments)]
 fn format_datetime(
     year: i64,
     month: i64,
@@ -94,7 +99,9 @@ fn decode_datetime2(bytes: &[u8], fsp: u8) -> Option<String> {
     let second = hms % (1 << 6);
     let minute = (hms >> 6) % (1 << 6);
     let hour = hms >> 12;
-    Some(format_datetime(year, month, day, hour, minute, second, frac, fsp))
+    Some(format_datetime(
+        year, month, day, hour, minute, second, frac, fsp,
+    ))
 }
 
 /// TIMESTAMP2：4 字节 Unix 秒 + (fsp+1)/2 字节小数。
@@ -200,7 +207,9 @@ fn decode_datetime_legacy(bytes: &[u8]) -> Option<String> {
     let day = (packed / 1_000_000) % 100;
     let month = (packed / 100_000_000) % 100;
     let year = packed / 10_000_000_000;
-    Some(format_datetime(year, month, day, hour, minute, second, 0, 0))
+    Some(format_datetime(
+        year, month, day, hour, minute, second, 0, 0,
+    ))
 }
 
 /// 老式 TIMESTAMP（MYSQL_TYPE_TIMESTAMP=7）：4 字节 Unix 秒。

@@ -1,0 +1,5 @@
+# 固定使用 stable，并保证 fmt / clippy 可用，避免 clone 后因缺组件而卡住。
+# 最低支持版本见 Cargo.toml 的 rust-version（edition 2024 + let-chains 需 1.88）。
+[toolchain]
+channel = "stable"
+components = ["rustfmt", "clippy"]

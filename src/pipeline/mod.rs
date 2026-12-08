@@ -7,13 +7,13 @@ pub mod txn;
 
 use crate::config::Config;
 use crate::ddl::decide::RefreshRequest;
+use crate::decode::gtid_set::GtidState;
 use crate::metrics::Metrics;
 use crate::pipeline::stream::run_blocking;
 use crate::sink::JsonlSink;
 use crate::state::save_state;
 use anyhow::{Context, Result};
 use mysql_canal::TableMeta;
-use crate::decode::gtid_set::GtidState;
 use mysql_canal::engine::checkpoint::State;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -35,19 +35,24 @@ pub(crate) fn commit_gtid(
     current_gtid: &Option<String>,
     gtid_file: &str,
 ) -> Result<()> {
-    if let Some(gtid) = current_gtid {
-        if let Some((uuid, gno)) = gtid.rsplit_once(':') {
-            if let Ok(gno) = gno.parse::<i64>() {
-                gtid_state.executed_set =
-                    crate::decode::gtid_set::append_gtid(&gtid_state.executed_set, uuid, gno);
-                gtid_state.last_gtid = Some(gtid.clone());
-                crate::decode::gtid_set::save_gtid_state(gtid_state, gtid_file)?;
-            }
-        }
+    if let Some(gtid) = current_gtid
+        && let Some((uuid, gno)) = gtid.rsplit_once(':')
+        && let Ok(gno) = gno.parse::<i64>()
+    {
+        gtid_state.executed_set =
+            crate::decode::gtid_set::append_gtid(&gtid_state.executed_set, uuid, gno);
+        gtid_state.last_gtid = Some(gtid.clone());
+        crate::decode::gtid_set::save_gtid_state(gtid_state, gtid_file)?;
     }
     Ok(())
 }
 
+/// 增量主循环的编排入口。
+///
+/// 入参就是一次运行的完整上下文（配置、位点、GTID、sink、连接池、退出开关、指标），
+/// 把它们打成一个 struct 只是把 8 个名字换成 8 个字段，调用点不会更清晰，
+/// 故放行 `too_many_arguments`。
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     config: &Config,
     state: State,
@@ -73,7 +78,16 @@ pub async fn run(
         let run_stop = Arc::clone(&stop);
         let run_metrics = Arc::clone(&metrics);
         let outcome = tokio::task::spawn_blocking(move || {
-            run_blocking(run_config, run_state, run_gtid, metas, sink, once, run_stop, run_metrics)
+            run_blocking(
+                run_config,
+                run_state,
+                run_gtid,
+                metas,
+                sink,
+                once,
+                run_stop,
+                run_metrics,
+            )
         })
         .await
         .context("binlog worker task failed")??;
@@ -83,7 +97,9 @@ pub async fn run(
         refresh = outcome.refresh;
         if let Some(req) = refresh.take() {
             // 先移除旧元数据：即使刷新失败也不能让旧 schema 继续错误解码新行。
-            state.tables.retain(|t| !(t.schema == req.schema && t.table == req.table));
+            state
+                .tables
+                .retain(|t| !(t.schema == req.schema && t.table == req.table));
             // RENAME TABLE：旧表已不存在，一并移除其元数据，避免残留导致错乱。
             if let Some((old_schema, old_table)) = &req.old_table {
                 state
@@ -91,7 +107,8 @@ pub async fn run(
                     .retain(|t| !(t.schema == *old_schema && t.table == *old_table));
             }
             if req.ddl_type != "drop_table" {
-                match crate::source::metadata::fetch_table_meta(pool, &req.schema, &req.table).await {
+                match crate::source::metadata::fetch_table_meta(pool, &req.schema, &req.table).await
+                {
                     Ok(meta) => state.tables.push(meta),
                     Err(error) => {
                         // 典型场景：include 模式下新建的表没有单列主键，无法生成稳定 dedup_key。

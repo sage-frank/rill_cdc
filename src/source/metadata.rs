@@ -45,11 +45,7 @@ where
     Ok(out)
 }
 
-pub async fn fetch_table_meta<'c, E>(
-    executor: E,
-    schema: &str,
-    table: &str,
-) -> Result<TableMeta>
+pub async fn fetch_table_meta<'c, E>(executor: E, schema: &str, table: &str) -> Result<TableMeta>
 where
     E: Executor<'c, Database = MySql>,
 {

@@ -70,10 +70,10 @@ fn gtid_info_contains(info: &str, uuid: &str, gno: u64) -> bool {
             [start, end] => {
                 if let (Ok(start), Ok(end)) =
                     (start.trim().parse::<u64>(), end.trim().parse::<u64>())
+                    && gno >= start
+                    && gno <= end
                 {
-                    if gno >= start && gno <= end {
-                        return true;
-                    }
+                    return true;
                 }
             }
             _ => {}
@@ -86,10 +86,7 @@ fn gtid_info_contains(info: &str, uuid: &str, gno: u64) -> bool {
 /// 目标 GTID 事件的起始位置即事务起点；返回紧接着该 GTID 事件的下一个事件位置，
 /// 这样重放会从该事务的行事件开始，避免重复 GTID 事件本身。
 /// 若 GTID 尚未产生（在最新位点之后），返回 None，调用方可用最新位点启动。
-pub async fn gtid_to_position<'c, E>(
-    executor: E,
-    gtid: &str,
-) -> Result<Option<(String, u64)>>
+pub async fn gtid_to_position<'c, E>(executor: E, gtid: &str) -> Result<Option<(String, u64)>>
 where
     E: Executor<'c, Database = MySql> + Copy,
 {
@@ -110,8 +107,7 @@ where
             .with_context(|| format!("SHOW BINLOG EVENTS IN {file}"))?;
         let mut found = false;
         for row in &rows {
-            let event_type =
-                cell_text(row, column_index(row, "Event_type")).unwrap_or_default();
+            let event_type = cell_text(row, column_index(row, "Event_type")).unwrap_or_default();
             let info = cell_text(row, column_index(row, "Info")).unwrap_or_default();
             if event_type.eq_ignore_ascii_case("Gtid") && gtid_info_contains(&info, uuid, gno) {
                 found = true;
@@ -164,6 +160,10 @@ mod tests {
 
     #[test]
     fn gtid_info_uuid_is_case_insensitive() {
-        assert!(gtid_info_contains(&format!("{}:2", UUID.to_uppercase()), UUID, 2));
+        assert!(gtid_info_contains(
+            &format!("{}:2", UUID.to_uppercase()),
+            UUID,
+            2
+        ));
     }
 }

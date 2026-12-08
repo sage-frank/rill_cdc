@@ -8,9 +8,7 @@ use crate::config::Config;
 use crate::ddl::decide::{QueryKind, classify_query, decide_ddl};
 use crate::decode::value::decode_name;
 use crate::metrics::Metrics;
-use crate::model::{
-    CdcEvent, ddl_event_id, row_event_id, value_to_pk_string, version_of,
-};
+use crate::model::{CdcEvent, ddl_event_id, row_event_id, value_to_pk_string, version_of};
 use crate::pipeline::errors::{is_binlog_purged, purged_position_error};
 use crate::pipeline::rows::decode_rows;
 use crate::pipeline::txn::TxnBuffer;

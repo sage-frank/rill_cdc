@@ -15,10 +15,10 @@ pub(crate) fn mysql_server_code(error: &(dyn std::error::Error + 'static)) -> Op
         if depth > 16 {
             return None;
         }
-        if let Some(mysql_err) = err.downcast_ref::<mysql::Error>() {
-            if let mysql::Error::MySqlError(server) = mysql_err {
-                return Some(server.code);
-            }
+        if let Some(mysql_err) = err.downcast_ref::<mysql::Error>()
+            && let mysql::Error::MySqlError(server) = mysql_err
+        {
+            return Some(server.code);
         }
         err.source().and_then(|src| walk(src, depth + 1))
     }
@@ -28,12 +28,18 @@ pub(crate) fn mysql_server_code(error: &(dyn std::error::Error + 'static)) -> Op
 /// 判断错误是否表示「请求的 binlog 位点已失效」（purge / 文件不在索引中）。
 pub(crate) fn is_binlog_purged(error: &(dyn std::error::Error + 'static)) -> bool {
     mysql_server_code(error) == Some(ER_MASTER_FATAL_ERROR_READING_BINLOG)
-        || error.to_string().contains("Could not find first log file name")
+        || error
+            .to_string()
+            .contains("Could not find first log file name")
         || error.to_string().contains("binlog has been purged")
 }
 
 /// 生成 binlog purge 的致命错误，附带明确的恢复引导。
-pub(crate) fn purged_position_error(file: &str, pos: u64, cause: &(dyn std::error::Error + 'static)) -> anyhow::Error {
+pub(crate) fn purged_position_error(
+    file: &str,
+    pos: u64,
+    cause: &(dyn std::error::Error + 'static),
+) -> anyhow::Error {
     anyhow::anyhow!(
         "checkpoint binlog {file}:{pos} is no longer available (purged or rotated): {cause}. \
          The CDC worker has stopped to avoid an infinite reconnect loop. \
@@ -59,10 +65,8 @@ mod tests {
     #[test]
     fn detects_purged_binlog_error_by_message() {
         // 某些连接层错误没有 server code，但消息里会带 MySQL 的原文提示。
-        let io_err = std::io::Error::new(
-            std::io::ErrorKind::Other,
-            "Could not find first log file name in binary log index file",
-        );
+        let io_err =
+            std::io::Error::other("Could not find first log file name in binary log index file");
         assert!(is_binlog_purged(&io_err));
     }
 

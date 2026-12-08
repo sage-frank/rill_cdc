@@ -18,7 +18,7 @@
 
 | 项 | 要求 |
 | --- | --- |
-| Rust | edition 2024，建议 rustc ≥ 1.85 |
+| Rust | **≥ 1.88**（edition 2024 的 `let`-chains 在此稳定），`cargo fmt` / `cargo clippy` 已随 `rust-toolchain.toml` 声明 |
 | MySQL | 5.7 / 8.0 |
 | binlog | `log_bin = ON`、`binlog_format = ROW`、`binlog_row_image = FULL` |
 | 账号权限 | `SELECT`、`REPLICATION SLAVE`、`REPLICATION CLIENT`、`RELOAD`（快照加锁需要） |
@@ -30,7 +30,11 @@
 # 1. 构建
 cargo build --release
 
-# 2. 配置数据库连接（走环境变量，避免密码进配置文件）
+# 2. 准备配置（config.toml 已被 .gitignore 忽略，避免真实库名/路径进版本库）
+cp config.example.toml config.toml
+#   然后按需修改 source_id、[selection] schemas、state/output 路径
+
+# 3. 配置数据库连接（走环境变量，避免密码进配置文件）
 #    Linux / macOS
 export RILLCDC_MYSQL_URL='mysql://user:pass@127.0.0.1:3306/your_db'
 #    Windows CMD
@@ -38,13 +42,13 @@ set RILLCDC_MYSQL_URL=mysql://user:pass@127.0.0.1:3306/your_db
 #    Windows PowerShell
 $env:RILLCDC_MYSQL_URL="mysql://user:pass@127.0.0.1:3306/your_db"
 
-# 3. 上线前自检：binlog 配置、权限、表主键
+# 4. 上线前自检：binlog 配置、权限、表主键
 ./target/release/rill_cdc preflight
 
-# 4. 全量快照（输出 snapshot 事件，并写入引导位点）
+# 5. 全量快照（输出 snapshot 事件，并写入引导位点）
 ./target/release/rill_cdc snapshot
 
-# 5. 增量消费
+# 6. 增量消费
 ./target/release/rill_cdc run
 ```
 
@@ -64,7 +68,7 @@ $env:RILLCDC_MYSQL_URL="mysql://user:pass@127.0.0.1:3306/your_db"
 
 ## 配置
 
-`config.toml` 主要字段：
+`config.toml` 主要字段（完整带注释的模板见 [`config.example.toml`](config.example.toml)）：
 
 | 字段 | 说明 |
 | --- | --- |
@@ -86,7 +90,7 @@ $env:RILLCDC_MYSQL_URL="mysql://user:pass@127.0.0.1:3306/your_db"
 每行一个 JSON 事件，`op` 取值为 `snapshot` / `insert` / `update` / `delete` / `ddl`：
 
 ```json
-{"event_id":"1f3c881e-8731-51ae-88f1-8cf061b83f61","dedup_key":"demo:demo.t_region:2","version":"binlog.000007:483460","source_id":"demo","schema":"demo","table":"t_region","op":"delete","phase":"incremental","binlog_file":"binlog.000007","binlog_pos":483460,"gtid":null,"event_time":"2026-12-07T07:55:17+00:00","pk":2,"changed":["area_name","city"],"before":{...}}
+{"event_id":"1f3c881e-8731-51ae-88f1-8cf061b83f61","dedup_key":"demo:demo.t_order:2","version":"binlog.000007:483460","source_id":"demo","schema":"demo","table":"t_order","op":"update","phase":"incremental","binlog_file":"binlog.000007","binlog_pos":483460,"gtid":null,"event_time":"2026-12-07T07:55:17+00:00","pk":2,"changed":["status","amount"],"before":{...},"after":{...}}
 ```
 
 字段语义、幂等键规则、`version` 比较算法、类型映射（ENUM/SET/BLOB/DECIMAL/TIMESTAMP）、下游落库建议与已知限制，见 **[docs/downstream.md](docs/downstream.md)**。
@@ -116,36 +120,48 @@ $env:RILLCDC_MYSQL_URL="mysql://user:pass@127.0.0.1:3306/your_db"
 
 ## 目录结构
 
+```text
+rill_cdc/
+├── Cargo.toml                   依赖与 [lints] 策略（unsafe_code = forbid）
+├── rust-toolchain.toml          固定 stable + rustfmt/clippy 组件
+├── config.example.toml          配置模板；真实 config.toml 已被 .gitignore 忽略
+├── .github/workflows/ci.yml     fmt --check + clippy -D warnings + test
+├── README.md
+├── docs/downstream.md           下游消费对接文档
+├── tests/                       集成测试（只依赖公开 API）
+└── src/
+      main.rs            可执行入口（仅调用 cli::run，便于 tests/ 覆盖内部模块）
+      lib.rs             模块树与分层约定
+      cli.rs             CLI 参数解析与子命令编排
+      config.rs          配置解析与默认值
+      model.rs           事件模型与幂等键生成
+      metrics.rs         Prometheus 指标
+      preflight.rs       上线前自检
+      snapshot.rs        全量快照（keyset 分页 + 一致性位点）
+      state.rs           位点/元数据持久化、位点校验、状态重置
+      sink.rs            JSONL 输出与文件轮转
+      source/            唯一与 MySQL 打交道的层
+        conn.rs          会话变量 / master status / binlog 列表 / sqlx 取值辅助
+        metadata.rs      表结构元数据、SQL 片段拼装
+        binlog_pos.rs    GTID → binlog 位点映射
+      decode/            纯解码层（无 IO、无 async，可脱离数据库单测）
+        temporal.rs      MySQL 时间类型（DATE/DATETIME2/TIMESTAMP2/TIME2）
+        value.rs         binlog 字段值 → JSON
+        gtid_set.rs      GTID 集合合并
+      ddl/
+        mod.rs           DDL 语句解析（去注释、拆语句、提取表名）
+        decide.rs        DDL 处理决策（是否输出、是否刷新元数据）
+      pipeline/
+        mod.rs           增量编排：worker 循环 + DDL 后元数据刷新
+        stream.rs        binlog 读循环与重连
+        rows.rs          Rows 事件 → CdcEvent
+        txn.rs           事务事件缓冲（内存 + spill）
 ```
-src/
-  main.rs            可执行入口（仅调用 cli::run，便于 tests/ 覆盖内部模块）
-  lib.rs             模块树与分层约定
-  cli.rs             CLI 参数解析与子命令编排
-  config.rs          配置解析与默认值
-  model.rs           事件模型与幂等键生成
-  metrics.rs         Prometheus 指标
-  preflight.rs       上线前自检
-  snapshot.rs        全量快照（keyset 分页 + 一致性位点）
-  state.rs           位点/元数据持久化、位点校验、状态重置
-  sink.rs            JSONL 输出与文件轮转
-  source/            唯一与 MySQL 打交道的层
-    conn.rs          会话变量 / master status / binlog 列表 / sqlx 取值辅助
-    metadata.rs      表结构元数据、SQL 片段拼装
-    binlog_pos.rs    GTID → binlog 位点映射
-  decode/            纯解码层（无 IO、无 async，可脱离数据库单测）
-    temporal.rs      MySQL 时间类型（DATE/DATETIME2/TIMESTAMP2/TIME2）
-    value.rs         binlog 字段值 → JSON
-    gtid_set.rs      GTID 集合合并
-  ddl/
-    mod.rs           DDL 语句解析（去注释、拆语句、提取表名）
-    decide.rs        DDL 处理决策（是否输出、是否刷新元数据）
-  pipeline/
-    mod.rs           增量编排：worker 循环 + DDL 后元数据刷新
-    stream.rs        binlog 读循环与重连
-    rows.rs          Rows 事件 → CdcEvent
-    txn.rs           事务事件缓冲（内存 + spill）
-tests/               集成测试（只依赖公开 API）
-docs/downstream.md   下游消费对接文档
+
+分层方向单向向下，`decode` / `ddl` 内不出现 `sqlx` 与 `async`：
+
+```text
+cli  →  pipeline  →  { source, decode, ddl, sink, state }  →  { model, config }
 ```
 
 ## 许可

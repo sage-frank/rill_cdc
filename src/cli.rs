@@ -4,15 +4,14 @@
 //! 增量读循环在 `pipeline`。
 
 use crate::config::{Config, StartMode};
-use crate::{metrics, pipeline, preflight, sink, snapshot, source};
 use crate::decode::gtid_set as gtid;
+use crate::{metrics, pipeline, preflight, sink, snapshot, source};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tracing_subscriber::EnvFilter;
-
 
 #[derive(Debug, Parser)]
 #[command(name = "rillcdc", version, about = "Rust MySQL CDC tool")]
@@ -52,7 +51,6 @@ fn parse_pos(raw: &str) -> Result<(String, u64)> {
     Ok((file.into(), pos))
 }
 
-
 async fn validate_pos(pool: &sqlx::mysql::MySqlPool, file: &str, pos: u64) -> Result<()> {
     let logs = source::conn::fetch_binary_logs(pool).await?;
     crate::state::check_position(&logs, file, pos)
@@ -61,7 +59,9 @@ async fn validate_pos(pool: &sqlx::mysql::MySqlPool, file: &str, pos: u64) -> Re
 #[tokio::main]
 pub async fn run() -> Result<()> {
     tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
         .init();
 
     let args = Args::parse();
@@ -78,15 +78,16 @@ pub async fn run() -> Result<()> {
                 tracing::info!(target: "rill_cdc::shutdown", "shutdown signal received");
                 ctrl_stop.store(true, Ordering::Relaxed);
             }
-            Err(e) => tracing::warn!(target: "rill_cdc::shutdown", error = %e, "ctrl_c listener failed"),
+            Err(e) => {
+                tracing::warn!(target: "rill_cdc::shutdown", error = %e, "ctrl_c listener failed")
+            }
         }
     });
     #[cfg(unix)]
     {
         use tokio::signal::unix::{SignalKind, signal};
         let term_stop = Arc::clone(&stop);
-        let mut sigterm = signal(SignalKind::terminate())
-            .context("register SIGTERM handler")?;
+        let mut sigterm = signal(SignalKind::terminate()).context("register SIGTERM handler")?;
         tokio::spawn(async move {
             if sigterm.recv().await.is_some() {
                 tracing::info!(target: "rill_cdc::shutdown", "SIGTERM received");
@@ -135,7 +136,9 @@ pub async fn run() -> Result<()> {
                 }
             }
 
-            if config.start.mode == StartMode::Snapshot && from_pos.is_none() && gtid_target.is_none()
+            if config.start.mode == StartMode::Snapshot
+                && from_pos.is_none()
+                && gtid_target.is_none()
             {
                 let mut sink = sink::JsonlSink::open(&config.output)?;
                 snapshot::run_snapshot(&config, &mut sink).await?;
@@ -148,7 +151,9 @@ pub async fn run() -> Result<()> {
                 let normalized = gtid::normalize_gtid_set(gtid)?;
                 let mut candidates: Vec<(String, u64, String)> = Vec::new(); // (file, pos, gtid)
                 for item in &normalized {
-                    if let Some((file, pos)) = source::binlog_pos::gtid_to_position(&pool, item).await? {
+                    if let Some((file, pos)) =
+                        source::binlog_pos::gtid_to_position(&pool, item).await?
+                    {
                         candidates.push((file, pos, item.clone()));
                     }
                 }
@@ -166,25 +171,26 @@ pub async fn run() -> Result<()> {
                 None
             };
 
-            let explicit_pos = match from_pos {
-                Some(raw) => Some(parse_pos(&raw)?),
-                None if gtid_pos.is_some() => gtid_pos,
-                None if config.start.mode == StartMode::Manual => {
-                    let file = config.start.file.clone().ok_or_else(|| {
-                        anyhow::anyhow!("start.file is required for manual mode")
-                    })?;
-                    let pos = config.start.pos.ok_or_else(|| {
-                        anyhow::anyhow!("start.pos is required for manual mode")
-                    })?;
-                    Some((file, pos))
-                }
-                // end 模式：从当前 binlog 末尾开始（跳过历史）。reset 已删除旧 state，
-                // 这里重新取 master status 作为起点，二者语义一致，不再互相抵消。
-                None if config.start.mode == StartMode::End => {
-                    Some(source::conn::fetch_master_status(&pool).await?)
-                }
-                None => None,
-            };
+            let explicit_pos =
+                match from_pos {
+                    Some(raw) => Some(parse_pos(&raw)?),
+                    None if gtid_pos.is_some() => gtid_pos,
+                    None if config.start.mode == StartMode::Manual => {
+                        let file = config.start.file.clone().ok_or_else(|| {
+                            anyhow::anyhow!("start.file is required for manual mode")
+                        })?;
+                        let pos = config.start.pos.ok_or_else(|| {
+                            anyhow::anyhow!("start.pos is required for manual mode")
+                        })?;
+                        Some((file, pos))
+                    }
+                    // end 模式：从当前 binlog 末尾开始（跳过历史）。reset 已删除旧 state，
+                    // 这里重新取 master status 作为起点，二者语义一致，不再互相抵消。
+                    None if config.start.mode == StartMode::End => {
+                        Some(source::conn::fetch_master_status(&pool).await?)
+                    }
+                    None => None,
+                };
 
             let has_explicit_pos = explicit_pos.is_some();
             let state = if let Some((file, pos)) = explicit_pos {
@@ -197,7 +203,9 @@ pub async fn run() -> Result<()> {
                 state
             } else {
                 crate::state::load_state(&config.state_file)?.ok_or_else(|| {
-                    anyhow::anyhow!("no checkpoint found; run `rillcdc snapshot` or pass --from-pos")
+                    anyhow::anyhow!(
+                        "no checkpoint found; run `rillcdc snapshot` or pass --from-pos"
+                    )
                 })?
             };
             if state.source_id != config.source_id {
@@ -220,8 +228,7 @@ pub async fn run() -> Result<()> {
             }
 
             let sink = sink::JsonlSink::open(&config.output)?;
-            pipeline::run(&config, state, gtid_state, sink, &pool, once, stop, metrics)
-                .await?;
+            pipeline::run(&config, state, gtid_state, sink, &pool, once, stop, metrics).await?;
         }
     }
     Ok(())

@@ -1,8 +1,8 @@
 use crate::config::MetricsConfig;
 use anyhow::{Context, Result};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -61,7 +61,9 @@ impl Metrics {
     /// 记录一次重连。重连本身也是可恢复错误，因此同时计入 errors_total。
     /// connect 失败与读中断两条路径都调用此方法，确保 reconnects_total 语义一致。
     pub fn inc_reconnect(&self) {
-        self.counters.reconnects_total.fetch_add(1, Ordering::Relaxed);
+        self.counters
+            .reconnects_total
+            .fetch_add(1, Ordering::Relaxed);
         self.counters.errors_total.fetch_add(1, Ordering::Relaxed);
     }
 
@@ -90,7 +92,9 @@ impl Metrics {
     /// 只记录最近事件时间戳。延迟在 render() 时按当前时间动态计算，
     /// 避免空闲期间 lag 冻结在最后一次事件的值。
     pub fn set_last_event(&self, unix_seconds: i64) {
-        self.counters.last_event_ts.store(unix_seconds, Ordering::Relaxed);
+        self.counters
+            .last_event_ts
+            .store(unix_seconds, Ordering::Relaxed);
     }
 
     /// 动态计算延迟：now - last_event_ts， clamp 到 >= 0（防止时钟回拨为负）。
@@ -255,7 +259,7 @@ mod tests {
         let now = chrono::Utc::now().timestamp();
         metrics.set_last_event(now - 30);
         let lag = metrics.current_lag_seconds();
-        assert!(lag >= 30 && lag < 35, "unexpected lag: {lag}");
+        assert!((30..35).contains(&lag), "unexpected lag: {lag}");
     }
 
     #[test]

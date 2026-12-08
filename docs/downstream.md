@@ -24,7 +24,7 @@
 
 | 字段 | 类型 | 含义 |
 |---|---|---|
-| `event_id` | string | UUID v5 确定性 ID。命名空间字符串固定为 `rillcdc-v1`（与程序名 `rill_cdc` 拼写不同是刻意保留的历史值，**改动会使全部 ID 变化**）。同一逻辑事件重放时不变，可作精确去重键（见 §5 注意事项） |
+| `event_id` | string | UUID v5 确定性 ID（命名空间 `rill_cdc-v1`）。同一逻辑事件重放时不变，可作精确去重键（见 §5 注意事项） |
 | `dedup_key` | string | 业务幂等键。**行事件与快照共用格式**，DDL 格式不同（见 §5） |
 | `version` | string | 版本戳，格式 `"<binlog_file>:<pos>"`，如 `binlog.000007:483460`。**越大越新**，用于覆盖判断（见 §6） |
 | `source_id` | string | 来源标识，来自配置 `source_id`（当前为 `demo`）。多源接入时用于隔离 |
@@ -118,7 +118,7 @@
 
 ### 为什么 DDL 不能和行事件共用策略
 
-DDL 的 `dedup_key` 带位点、全局唯一，按它去重即可保留每条 DDL。早期版本所有 DDL 共用 `source::ddl`，会被压成一条 —— 已修复。**注意你手上旧版本跑出的历史数据里，DDL 的 `dedup_key` 仍是旧格式 `demo::ddl`，需要按 `event_id` 兜底去重。**
+DDL 的 `dedup_key` 带位点、全局唯一，按它去重即可保留每条 DDL。早期版本所有 DDL 共用 `source::ddl`，会被压成一条 —— 已修复，当前版本每条 DDL 都有独立的 `dedup_key`。
 
 ### 重复跑 snapshot 的坑
 

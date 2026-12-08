@@ -54,11 +54,11 @@ pub fn version_of(file: &str, pos: u64) -> String {
 
 /// `event_id` 的 UUID v5 命名空间前缀。
 ///
-/// **不要改成 `rill_cdc-v1`**：这个字符串参与 uuid v5 的哈希输入，是 `event_id`
-/// 与快照去重键的实际取值来源。一旦改动，同一条变更会生成新的 `event_id`，
-/// 已经落地的下游数据无法与重放数据对齐，等价于破坏 at-least-once 的幂等契约。
-/// 命名风格不一致是刻意保留的历史值，不是笔误。
-const EVENT_ID_NAMESPACE: &str = "rillcdc-v1";
+/// 这个字符串参与 uuid v5 的哈希输入，是 `event_id` 与快照去重键的实际取值来源。
+/// 语义变更（例如改动输入字段的拼接顺序）时应同时提升段号 `v1` → `v2`，
+/// 让全部 ID 一次性切换；但一旦有数据落库就不能再改，否则重放数据无法与
+/// 已有数据对齐，按 `event_id` 去重的下游会写入重复行。
+const EVENT_ID_NAMESPACE: &str = "rill_cdc-v1";
 
 pub fn row_event_id(
     source_id: &str,

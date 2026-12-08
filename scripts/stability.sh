@@ -114,7 +114,8 @@ for attempt in $(seq 1 30); do
   kill -9 $PID 2>/dev/null || true
   case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) MSYS_NO_PATHCONV=1 taskkill /F /IM rill_cdc.exe >/dev/null 2>&1 || true ;; esac
   wait $PID 2>/dev/null || true
-  grep -q "\"pk\":$probe\b" "$DIR/out/events.jsonl" && break
+  # pk 自 0.4.0 起统一为「列名 → 值」对象，探针是单列主键 t_evt.id
+  grep -q "\"pk\":{\"id\":$probe}" "$DIR/out/events.jsonl" && break
 done
 
 python - "$DIR/out/events.jsonl" "$probe" "$round" <<'PY'
@@ -134,8 +135,11 @@ for line in open(path, encoding="utf-8"):
         continue
     total += 1
     ops[ev["op"]] = ops.get(ev["op"], 0) + 1
-    if "pk" in ev:
-        seen.add(int(ev["pk"]))
+    pk = ev.get("pk")
+    if isinstance(pk, dict) and "id" in pk:
+        seen.add(int(pk["id"]))
+    elif isinstance(pk, int):
+        seen.add(pk)
 missing = [i for i in range(1, probe + 1) if i not in seen]
 print(f"  强杀轮次        : {rounds}")
 print(f"  事件行数        : {total}（{ops}）")

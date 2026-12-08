@@ -289,6 +289,25 @@ rill_cdc/
 cli  →  pipeline  →  { source, decode, ddl, sink, state }  →  { model, config }
 ```
 
+## 测试
+
+| 命令 | 作用 | 依赖 |
+| --- | --- | --- |
+| `cargo test --all-targets` | 单测（事件契约、DDL 解析、续传模型、sink 截断/重试、preflight 校验） | 无 |
+| `bash scripts/e2e.sh` | 真实 MySQL：preflight(TLS) / 快照强杀续传 / 增量事务与 DDL / 位点 purge | docker、openssl、python3 |
+| `bash scripts/enospc.sh` | 4MB tmpfs 上制造真实 `ENOSPC`，验证存活、截断与恢复 | docker、Linux 版二进制 |
+| `bash scripts/stability.sh --minutes 4320` | 持续写入 + 随机强杀，追平后校验不丢行 | docker、python3 |
+
+`enospc.sh` 需要 Linux 版二进制，在容器里编译即可（不必装交叉工具链）：
+
+```bash
+docker run --rm -v "$PWD:/src" -w /src -e CARGO_TARGET_DIR=/build \
+  -v rill-build:/build rust:1.89-bookworm cargo build --release
+```
+
+两个脚本都会自己起 MySQL 容器，跑完销毁；`--keep` 可保留现场。中间产物在 `.e2e/`、
+`.enospc/`、`.stability/`，均已被 gitignore。
+
 ## 许可
 
-尚未指定开源许可证。
+MIT，见 [LICENSE](LICENSE)。

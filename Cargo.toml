@@ -4,11 +4,14 @@ name = "rill_cdc"
 # CI 的 version job 会拦截「改了代码但没升版本」的提交。规则见 docs/versioning.md。
 version = "0.3.0"
 edition = "2024"
-# edition 2024 的 let-chains 语法在 1.88 稳定，代码中大量使用（见 ddl/ 与 pipeline/）。
-rust-version = "1.88"
+# 1.89 是依赖树给出的硬下限：mysql-replication / mysql-canal 2.2.1 与 uuid 1.29 都要求
+# rustc >= 1.89。此前写 1.88 是错的——本地 stable 比它新，直到在 1.88 容器里编译才暴露。
+# edition 2024 的 let-chains 只需 1.88，但整体 MSRV 取依赖的上界。
+rust-version = "1.89"
 description = "MySQL binlog 实时 CDC：行级变更与 DDL 事件以 JSONL 追加输出"
 # 这是可执行的同步工具，不发布到 crates.io。
 publish = false
+license = "MIT"
 
 [dependencies]
 tokio = { version = "1", features = ["full"] }

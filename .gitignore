@@ -26,3 +26,8 @@
 .vscode/
 .DS_Store
 Thumbs.db
+
+# 测试脚本的中间产物
+/.e2e
+/.enospc
+/.stability

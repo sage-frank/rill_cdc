@@ -12,7 +12,7 @@ use crate::metrics::Metrics;
 use crate::model::CdcEvent;
 use anyhow::{Context, Result};
 use std::fs::{File, OpenOptions};
-use std::io::{Seek, SeekFrom, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -44,8 +44,9 @@ impl JsonlSink {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("create output directory {}", parent.display()))?;
         }
-        let file = Self::open_file(&path)?;
-        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        let mut file = Self::open_file(&path)?;
+        // 上一次运行被强杀时可能留下半行，先切掉再追加。
+        let len = Self::truncate_partial_tail(&mut file, &path)?;
         let max_backoff = Duration::from_secs(config.write_retry_max_backoff_secs.max(1));
         Ok(Self {
             file: Some(file),
@@ -86,6 +87,50 @@ impl JsonlSink {
         file.seek(SeekFrom::End(0))
             .with_context(|| format!("seek to end of {}", path.display()))?;
         Ok(file)
+    }
+
+    /// 崩溃恢复：把文件截断到最后一个换行符之后。
+    ///
+    /// 被 SIGKILL 时 `write_all` 可能只写进半行；恢复后若直接追加，整个 JSONL 从该处
+    /// 起都无法解析。切掉这段是安全的——它对应的事件没有提交过（位点没前进），
+    /// 重放时会重新写出来，因此不丢数据。
+    fn truncate_partial_tail(file: &mut File, path: &Path) -> Result<u64> {
+        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+        if len == 0 {
+            return Ok(0);
+        }
+        const CHUNK: u64 = 64 * 1024;
+        let mut buf = vec![0u8; CHUNK as usize];
+        let mut end = len;
+        // 从尾部按块向前找换行；找到的位置就是最后一条完整行的结束处。
+        let keep = loop {
+            let start = end.saturating_sub(CHUNK);
+            let n = (end - start) as usize;
+            file.seek(SeekFrom::Start(start))
+                .with_context(|| format!("seek in {}", path.display()))?;
+            file.read_exact(&mut buf[..n])
+                .with_context(|| format!("read tail of {}", path.display()))?;
+            if let Some(pos) = buf[..n].iter().rposition(|b| *b == b'\n') {
+                break start + pos as u64 + 1;
+            }
+            if start == 0 {
+                break 0;
+            }
+            end = start;
+        };
+        if keep != len {
+            file.set_len(keep)
+                .with_context(|| format!("truncate partial line in {}", path.display()))?;
+            tracing::warn!(
+                target: "rill_cdc::sink",
+                discarded_bytes = len - keep,
+                "output file ended with a partially written line (previous run was killed); \
+                 truncated to the last complete line, the corresponding event will be re-emitted"
+            );
+        }
+        file.seek(SeekFrom::Start(keep))
+            .with_context(|| format!("seek to end of {}", path.display()))?;
+        Ok(keep)
     }
 
     /// 追加一条事件。`boundary` 为 true 表示到达事务/DDL 边界，需要落盘。
@@ -299,6 +344,24 @@ mod tests {
 
     fn metrics() -> Metrics {
         Metrics::new().unwrap()
+    }
+
+    /// 强杀留下的半行必须在打开时切掉，否则后续追加会污染整个文件。
+    #[test]
+    fn truncates_partial_trailing_line_on_open() {
+        let dir = temp_dir("partial-tail");
+        let path = dir.join("events.jsonl");
+        std::fs::write(&path, b"{\"a\":1}\n{\"b\":2}").unwrap();
+
+        let sink = JsonlSink::open(&config(&path), metrics()).unwrap();
+        drop(sink);
+
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{\"a\":1}\n",
+            "partial line must be removed, complete lines kept"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

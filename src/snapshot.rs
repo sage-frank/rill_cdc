@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 /// 进度落盘节流：每导出这么多页强制保存一次，避免每 1000 行就 fsync 一次。
-const PROGRESS_SAVE_PAGES: u32 = 20;
+const PROGRESS_SAVE_PAGES: u32 = 5;
 /// 与页数无关的时间兜底：小表批量多但慢时也要有进度。
 const PROGRESS_SAVE_INTERVAL: Duration = Duration::from_secs(5);
 /// keyset 分页大小。

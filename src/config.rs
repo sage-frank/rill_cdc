@@ -50,6 +50,11 @@ impl Config {
         config.bootstrap_file = resolve_path(base, &config.bootstrap_file);
         config.gtid_file = resolve_path(base, &config.gtid_file);
         config.output.file = resolve_path(base, &config.output.file);
+        // 证书路径同样以配置文件目录为基准，否则运维得写绝对路径，
+        // 而相对路径的语义又和其它字段不一致。
+        config.tls.ca_file = resolve_path(base, &config.tls.ca_file);
+        config.tls.cert_file = resolve_path(base, &config.tls.cert_file);
+        config.tls.key_file = resolve_path(base, &config.tls.key_file);
         config.validate()?;
         Ok(config)
     }
@@ -131,6 +136,11 @@ pub fn normalize_identifier(value: &str) -> String {
 }
 
 fn resolve_path(base: &Path, value: &str) -> String {
+    // 空字符串必须原样保留：`ca_file = ""` 表示「用内置根证书」，
+    // 若拼成 base 目录会被当成证书路径去读取，报错「不是一个文件」。
+    if value.trim().is_empty() {
+        return String::new();
+    }
     let path = Path::new(value);
     if path.is_absolute() {
         value.to_string()

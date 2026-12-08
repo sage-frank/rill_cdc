@@ -40,6 +40,27 @@
   `mysql` 开启 `rustls-tls-ring`——两者是独立的连接实现，TLS feature 必须各开一份，
   否则运行时报「SQLx was built without TLS support enabled」。
 
+### 修复
+
+- **MSRV 声明错误**：`rust-version` 写的是 1.88，但依赖树（mysql-replication / mysql-canal
+  2.2.1、uuid 1.29）要求 rustc ≥ 1.89。本地 stable 1.100 掩盖了这个问题，直到在 1.88
+  容器里编译才暴露。已改为 1.89。
+- **强杀后残留半行会污染 JSONL**：`write_all` 被 SIGKILL 打断可能只写进半行，重启后
+  直接追加会让整个文件从此无法解析。现在 `JsonlSink::open` 先把文件截断到最后一个换行符。
+- **`[tls]` 证书路径没跟随配置目录解析**：`state_file` / `output.file` 等都以配置文件
+  所在目录为基准，唯独 `ca_file` / `cert_file` / `key_file` 没有；空字符串还会被拼成目录
+  路径。已统一，并让空值原样保留（表示「用内置根证书」）。
+- **快照进度落盘过稀**：`PROGRESS_SAVE_PAGES` 20 → 5，崩溃后的重放窗口从 2 万行降到 5 千行。
+
+### 测试与验证工具
+
+- `scripts/e2e.sh`：起真实 MySQL 容器，跑 preflight（TLS）/ 快照 SIGKILL 续传 / 增量
+  事务边界与 DDL / 位点 purge 四条链路并断言结果。
+- `scripts/enospc.sh`：在 4MB tmpfs 上制造真实 `ENOSPC`，验证进程存活、位点不前进、
+  半行被截断、腾出空间后自动恢复。
+- `scripts/stability.sh`：持续写入 + 随机强杀 + 追平校验，支持 `--minutes 4320` 跑 72 小时。
+- 新增 `LICENSE`（MIT）。
+
 ### 已知限制
 
 - **MySQL 自动生成的证书不能用于证书校验。** 那套 `ca.pem` / `server-cert.pem` 没有

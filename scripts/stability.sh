@@ -13,9 +13,13 @@
 set -uo pipefail
 
 MINUTES=5
+MAX_SIZE_MB=4096
+MAX_SIZE_BYTES=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --minutes) MINUTES="${2:-5}"; shift 2 ;;
+    --max-size-mb) MAX_SIZE_MB="${2:-4096}"; shift 2 ;;
+    --max-size-bytes) MAX_SIZE_BYTES="${2:-0}"; shift 2 ;;
     *) echo "未知参数 $1"; exit 2 ;;
   esac
 done
@@ -68,7 +72,8 @@ schemas = ["demo"]
 [output]
 file = "out/events.jsonl"
 flush = "per_tx"
-max_size_mb = 4096
+max_size_mb = $MAX_SIZE_MB
+max_size_bytes = $MAX_SIZE_BYTES
 retry_on_write_error = true
 
 [start]
@@ -114,40 +119,54 @@ for attempt in $(seq 1 30); do
   kill -9 $PID 2>/dev/null || true
   case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) MSYS_NO_PATHCONV=1 taskkill /F /IM rill_cdc.exe >/dev/null 2>&1 || true ;; esac
   wait $PID 2>/dev/null || true
-  # pk 自 0.4.0 起统一为「列名 → 值」对象，探针是单列主键 t_evt.id
-  grep -q "\"pk\":{\"id\":$probe}" "$DIR/out/events.jsonl" && break
+  # pk 自 0.4.0 起统一为「列名 → 值」对象，探针是单列主键 t_evt.id。
+  # 长跑会触发 max_size_mb 轮转（归档为 events.jsonl.N），所以要在全部文件里找。
+  cat "$DIR"/out/events.jsonl* 2>/dev/null | grep -q "\"pk\":{\"id\":$probe}" && break
 done
 
-python - "$DIR/out/events.jsonl" "$probe" "$round" <<'PY'
-import json, sys
-path, probe, rounds = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
-seen, total, bad, ops = set(), 0, 0, {}
-for line in open(path, encoding="utf-8"):
-    line = line.strip()
-    if not line:
-        continue
-    try:
-        ev = json.loads(line)
-    except Exception:
-        bad += 1
-        continue
-    if ev.get("table") != "t_evt":
-        continue
-    total += 1
-    ops[ev["op"]] = ops.get(ev["op"], 0) + 1
-    pk = ev.get("pk")
-    if isinstance(pk, dict) and "id" in pk:
-        seen.add(int(pk["id"]))
-    elif isinstance(pk, int):
-        seen.add(pk)
-missing = [i for i in range(1, probe + 1) if i not in seen]
+python - "$DIR/out" "$probe" "$round" <<'PY'
+import glob, json, os, sys
+outdir, probe, rounds = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+# 归档名是 events.jsonl.N；活动文件 events.jsonl 本身也带点，不能简单按 "." 切。
+def key(p):
+    name = os.path.basename(p)
+    parts = name.split(".", 2)
+    if len(parts) == 3 and parts[2].isdigit():
+        return (0, int(parts[2]))
+    return (1, 0)
+files = sorted(glob.glob(os.path.join(outdir, "events.jsonl*")), key=key)
+total, bad, ops = 0, 0, {}
+# 用位图而非 set 记录覆盖：72h 会长到千万级主键，set 的 Python int 开销会吃掉几百 MB。
+cover = bytearray(probe + 1)
+for path in files:
+    for line in open(path, encoding="utf-8"):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            ev = json.loads(line)
+        except Exception:
+            bad += 1
+            continue
+        if ev.get("table") != "t_evt":
+            continue
+        total += 1
+        ops[ev["op"]] = ops.get(ev["op"], 0) + 1
+        pk = ev.get("pk")
+        v = pk.get("id") if isinstance(pk, dict) else pk
+        if isinstance(v, int) and 1 <= v <= probe:
+            cover[v] = 1
+covered = sum(cover)
+missing = [i for i in range(1, probe + 1) if not cover[i]]
+seen_note = "（含轮转归档）"
 print(f"  强杀轮次        : {rounds}")
+print(f"  输出文件数      : {len(files)}{seen_note}")
 print(f"  事件行数        : {total}（{ops}）")
-print(f"  覆盖主键        : {len(seen)} / {probe}")
+print(f"  覆盖主键        : {covered} / {probe}")
 print(f"  缺失主键        : {len(missing)}" + (f"  例: {missing[:5]}" if missing else ""))
-print(f"  重复行          : {total - len(seen)}")
+print(f"  重复行          : {total - covered}")
 print(f"  损坏行          : {bad}")
-ok = not missing and bad == 0 and probe in seen
+ok = not missing and bad == 0 and cover[probe] == 1
 print("  结论            :", "不丢行、文件可解析" if ok else "存在丢行或损坏，说明位点提交早于落盘")
 sys.exit(0 if ok else 1)
 PY

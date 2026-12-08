@@ -3,3 +3,4 @@
 pub mod binlog_pos;
 pub mod conn;
 pub mod metadata;
+pub mod tls;

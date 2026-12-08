@@ -7,7 +7,9 @@
 - **实时增量捕获**：基于 `mysql-replication` 拉取 ROW binlog，按事务缓冲后整批落盘（`flush = "per_tx"`），保证事务内顺序。
 - **断点续传**：位点（binlog file + pos）与表结构元数据持久化到 `state/*.json`，进程被强杀后重启从上次位点继续，不重放、不丢失。
 - **GTID 支持**：`--from-gtid` / `[start] mode = "gtid"` 指定 GTID 集合起点，内部按区间合并（`uuid:1,2,3` → `uuid:1-3`）；同时记录 GTID 集合便于切换与校验。
-- **全量快照衔接**：`snapshot` 子命令以 keyset 分页导出存量数据（`FLUSH TABLES WITH READ LOCK` 取一致性位点），输出 `snapshot` 事件后由 `run` 从该位点接管增量。
+- **全量快照衔接**：`snapshot` 子命令以 keyset 分页导出存量数据（`FLUSH TABLES WITH READ LOCK` 取一致性位点），输出 `snapshot` 事件后由 `run` 从该位点接管增量。快照中断后重启自动从上次主键游标续做，已完成表不再重导。
+- **连接加密**：`[tls]` 支持 `required` / `verify_ca` / `verify_identity` 三档，可配 CA 与客户端证书（mTLS）。`preflight` 会读取会话的 `Ssl_cipher` 确认连接**确实**加密，而不是只看配置。
+- **写满不丢数据**：输出磁盘满时按指数退避重试并保持进程存活，位点不前进；失败时把文件截断回上一个完整行边界，避免半行污染 JSONL。
 - **DDL 不阻断数据流**：DDL 以原始 SQL 输出（`op = "ddl"`），并触发元数据刷新，后续行事件按新表结构解码；刷新失败只告警跳过，进程不退出。
 - **确定性幂等键**：`dedup_key` 由 `source::table::pk`（DDL 为 `source::schema.ddl@file:pos`）生成，`event_id` 是 uuid v5 派生，保证同一条变更重复投递时可被下游幂等去重。
 - **韧性**：读超时/网络中断自动重连（指数退避）、binlog 被 purge 时启动期明确报错并给出修复建议、事务缓冲超限自动 spill 到磁盘。
@@ -21,7 +23,8 @@
 | Rust | **≥ 1.88**（edition 2024 的 `let`-chains 在此稳定），`cargo fmt` / `cargo clippy` 已随 `rust-toolchain.toml` 声明 |
 | MySQL | 5.7 / 8.0 |
 | binlog | `log_bin = ON`、`binlog_format = ROW`、`binlog_row_image = FULL` |
-| 必须关闭的开关 | `binlog_transaction_compression = OFF`、`binlog_row_value_options = ''`、`require_secure_transport = OFF`（本版本未接入 TLS） |
+| 必须关闭的开关 | `binlog_transaction_compression = OFF`、`binlog_row_value_options = ''` |
+| TLS | 源库 `require_secure_transport = ON` 时必须配置 `[tls]`；支持自签 CA 与双向认证 |
 | 建议值 | `binlog_row_metadata = FULL`（MINIMAL 下元数据只能依赖 `information_schema`，仅告警不阻断） |
 | 账号权限 | `SELECT`、`REPLICATION SLAVE`、`REPLICATION CLIENT`、`RELOAD`（快照加锁需要） |
 | 主键 | 目标表需有**单列主键**，无主键或复合主键的表会被跳过并告警 |
@@ -61,7 +64,8 @@ $env:RILLCDC_MYSQL_URL="mysql://user:pass@127.0.0.1:3306/your_db"
 | 命令 | 说明 |
 | --- | --- |
 | `preflight` | 校验 `log_bin`、`binlog_format = ROW`、`binlog_row_image`、账号权限，并列出将被跳过的表 |
-| `snapshot` | 导出存量数据到输出文件，记录一致的 binlog 位点作为增量起点 |
+| `snapshot` | 导出存量数据到输出文件，记录一致的 binlog 位点作为增量起点；中断后自动续传 |
+| `snapshot --restart-snapshot` | 忽略已记录的进度，从头重新导出（生成新的 `snapshot_id`） |
 | `run` | 增量消费 binlog，持续追加事件到输出文件 |
 | `run --from-pos binlog.000007:12345` | 从指定位点开始（覆盖配置与已存 state） |
 | `run --from-gtid <gtid_set>` | 从指定 GTID 集合开始（需源库 `gtid_mode = ON`） |
@@ -79,10 +83,59 @@ $env:RILLCDC_MYSQL_URL="mysql://user:pass@127.0.0.1:3306/your_db"
 | `binlog_row_image` | 与配置的 `row_image` 不一致，行镜像残缺或多余 |
 | `binlog_transaction_compression` | ON 时事务被压成不透明 payload，100% 丢数据 |
 | `binlog_row_value_options` | 含 `PARTIAL_JSON` 时 UPDATE 只带 diff，行镜像无法还原 |
-| `require_secure_transport` | ON 时复制连接被拒绝（error 3159），本版本未接入 TLS |
+| `require_secure_transport` | ON 且 `[tls] mode = "disabled"` 时连接被拒绝（error 3159） |
 
 另外会给出 WARN 而不拦截：`binlog_row_metadata` 非 FULL、`binlog_expire_logs_seconds` 小于 1 天
 （决定停机后位点还能否续传）、`server_id` 与源库冲突。
+
+## 连接加密（TLS）
+
+默认明文连接，与早期版本行为一致。源库开了 `require_secure_transport` 时必须在
+`config.toml` 里配置，否则 `preflight` 直接拦下：
+
+```toml
+[tls]
+mode = "verify_identity"        # 校验证书链 + 主机名
+ca_file = "/etc/mysql/ca.pem"   # 自签 CA 时必须给；用公有 CA 可留空
+```
+
+| mode | 行为 | 适用场景 |
+| --- | --- | --- |
+| `disabled` | 明文 | 同机 / 内网可信链路 |
+| `required` | 强制加密，不校验证书 | 只要求不被窃听；**不能防中间人** |
+| `verify_ca` | 校验证书链，跳过主机名 | 用 IP 直连、证书 CN 与地址不一致 |
+| `verify_identity` | 校验证书链 + 主机名 | 生产推荐 |
+
+双向认证（mTLS）再加 `cert_file` 与 `key_file`（PEM，必须成对）。
+
+两条连接路径（sqlx 查询与 binlog 流）由同一份配置决定，不存在「查询加密、binlog 明文」
+的割裂状态。`preflight` 会读取当前会话的 `Ssl_cipher`：配置了加密但实际是明文时直接失败，
+因为「配置看起来对」和「真的加密了」是两件事。
+
+### 两个必须知道的证书细节
+
+**1. MySQL 自动生成的证书没有 SAN，`verify_ca` / `verify_identity` 会失败。**
+
+MySQL 8.0 首次启动自动生成的 `ca.pem` / `server-cert.pem` 里**没有 subjectAltName**。
+rustls 0.23 对这种情况返回 `NotValidForNameContext`，而 sqlx 0.8 的「跳过主机名」校验器
+只认旧的 `NotValidForName` 变体，于是 `verify_ca` 也会报：
+
+```
+invalid peer certificate: certificate not valid for name "10.0.0.5";
+certificate is not valid for any names (according to its subjectAltName extension)
+```
+
+这不是配置写错了，是证书本身不可用于校验。三条出路：
+
+- 换一套带 SAN 的证书（推荐，用 IP 直连时把 `IP:<地址>` 写进 SAN）；
+- 该源库降到 `mode = "required"`——加密仍在，但放弃证书校验；
+- 保持 `disabled`，在国内网段自行保证链路安全。
+
+**2. `ca_file` 留空时用的是**内置的 Mozilla 根证书**，不读系统 CA 库。**
+
+本构建的 TLS 后端是 `rustls` + `webpki-roots`（ring 加密实现，不依赖 cmake/nasm）。
+好处是行为在不同机器上一致；代价是**企业内网自建 CA 若已导入系统信任库，这里不认**，
+必须显式写 `ca_file`。公有 CA（Let's Encrypt / DigiCert 等）签发的证书留空即可。
 
 ## 配置
 
@@ -102,6 +155,11 @@ $env:RILLCDC_MYSQL_URL="mysql://user:pass@127.0.0.1:3306/your_db"
 | `[runtime] read_timeout_secs` | 读超时，**必须大于 30**（crate 内置 30 秒心跳），默认 60 |
 | `[runtime] max_pending_events/bytes` | 单事务事件缓冲上限，超限 spill 到磁盘 |
 | `[metrics] enabled/listen` | 是否暴露 Prometheus 端点及监听地址 |
+| `[output] retry_on_write_error` | 写失败（磁盘满等）时是否退避重试并保持存活，默认 `true` |
+| `[output] write_retry_max_backoff_secs` | 重试退避上限，默认 60 秒 |
+| `[tls] mode` | `disabled`（默认）/ `required` / `verify_ca` / `verify_identity` |
+| `[tls] ca_file` | CA 证书路径（PEM）；`verify_*` 留空则使用内置根证书 |
+| `[tls] cert_file` / `key_file` | 客户端证书与私钥，双向认证（mTLS）时成对提供 |
 
 ## 输出格式
 
@@ -123,6 +181,9 @@ $env:RILLCDC_MYSQL_URL="mysql://user:pass@127.0.0.1:3306/your_db"
 - `rill_cdc_errors_total` 可恢复错误数
 - `rill_cdc_big_tx_spills_total` 大事务落盘次数
 - `rill_cdc_rows_skipped_total` 因元数据缺失被跳过的行数
+- `rill_cdc_output_write_errors_total` 输出写失败次数（磁盘满、配额超限）
+- `rill_cdc_output_write_retries_total` 写重试次数
+- `rill_cdc_output_stalled` 1 表示正卡在写重试上（位点停滞，进程仍存活）
 - `rill_cdc_unhandled_events_total{event_type=...}` 未能解码的事件数（按事件类型码）。
   **非零即代表有事件被跳过**，应据此告警；正常情况下该序列不出现
 - `rill_cdc_checkpoint_position{file=...}` 当前位点
@@ -150,6 +211,7 @@ binlog，若不借此刷出事务缓冲，这批行事件会滞留到下一个 `
 - 事务内的多个行事件在同一批次写入，并共享 `txn_id`、带 `txn_seq`（0 起始）与 `txn_size`（总数）。下游用 `txn_seq == txn_size - 1` 即可判断事务收齐并原子应用，不必依赖「下一条事件是否换了 txn_id」。
 - `txn_id` 形如 `gtid:<uuid>:<gno>`（源库开启 GTID）或 `pos:<binlog_file>:<pos>`（未开启），跨重放稳定。DDL 是单事件事务（`txn_seq=0`、`txn_size=1`）；快照事件没有事务语义，不带这三个字段。
 - 语义为 **at-least-once**：重复运行 snapshot、或重连后重复投递同一事务，都会产生相同 `dedup_key` 的事件，需下游按 `dedup_key` + `version` 去重（详见 docs/downstream.md 第 5、6 节）。
+- 快照续传时沿用**原来的 watermark** 作为增量起点，而重启后的新事务视图比它更新，因此两次位点之间的变更会被重放一次——宁可重复，不可漏。续传期间跨表一致性降级为「每表各自时刻的视图」，不再有单事务快照的全局一致。
 
 ## 已知限制
 
@@ -158,6 +220,8 @@ binlog，若不借此刷出事务缓冲，这批行事件会滞留到下一个 `
 - `TRUNCATE TABLE` 以 DDL 事件输出，不会自动清空下游镜像表。
 - `ALTER TABLE ... RENAME TO` 语法在新表元数据建立前的行事件会被跳过并计入 `rill_cdc_rows_skipped_total`。
 - GTID 起点要求源库 `gtid_mode = ON`，否则 `--from-gtid` 直接报错退出。
+- 快照续传后跨表不再是同一时刻的视图；要求严格全局一致时必须 `--restart-snapshot` 重来。
+- 写重试会阻塞读线程（最长一个退避周期，默认 60 秒），期间 Ctrl+C 的退出会相应延迟。
 
 ## 版本
 
@@ -197,11 +261,12 @@ rill_cdc/
       model.rs           事件模型与幂等键生成
       metrics.rs         Prometheus 指标
       preflight.rs       上线前自检
-      snapshot.rs        全量快照（keyset 分页 + 一致性位点）
+      snapshot.rs        全量快照（keyset 分页 + 一致性位点 + 断点续传）
       state.rs           位点/元数据持久化、位点校验、状态重置
       sink.rs            JSONL 输出与文件轮转
       source/            唯一与 MySQL 打交道的层
-        conn.rs          会话变量 / master status / binlog 列表 / sqlx 取值辅助
+        conn.rs          连接构造（含 TLS）/ 会话变量 / master status / binlog 列表
+        tls.rs           TLS 配置到 sqlx 与 binlog 两条连接路径的映射
         metadata.rs      表结构元数据、SQL 片段拼装
         binlog_pos.rs    GTID → binlog 位点映射
       decode/            纯解码层（无 IO、无 async，可脱离数据库单测）

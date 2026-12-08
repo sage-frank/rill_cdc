@@ -15,6 +15,11 @@
 
 # 本地实跑配置（含真实库名与路径），模板见 config.example.toml
 /config.toml
+/config.docker.toml
+/config.tls-*.toml
+
+# 本地测试证书（从容器导出的自签 CA / 客户端证书，绝不入库）
+/.local-certs
 
 # 编辑器 / 系统
 .idea/

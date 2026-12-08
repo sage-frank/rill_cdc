@@ -34,11 +34,14 @@ fi
 tag_version=${last_tag#v}
 
 # 3a. tag 就在 HEAD 上：发布提交，版本必须与 tag 完全一致。
-head_tags=$(git tag --points-at HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)
-for t in $head_tags; do
-  [ "${t#v}" = "$cargo_version" ] ||
-    fail "HEAD 上的 tag ${t} 与 Cargo.toml 版本 ${cargo_version} 不一致"
-done
+#     工作区有未提交改动时跳过——那说明正在为下一个版本改代码，tag 还停在旧提交上。
+if [ -z "$(git status --porcelain)" ]; then
+  head_tags=$(git tag --points-at HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)
+  for t in $head_tags; do
+    [ "${t#v}" = "$cargo_version" ] ||
+      fail "HEAD 上的 tag ${t} 与 Cargo.toml 版本 ${cargo_version} 不一致"
+  done
+fi
 
 # 3b. tag 之后有代码改动：版本必须严格大于 tag。
 changed=$(git diff --name-only "${last_tag}..HEAD")

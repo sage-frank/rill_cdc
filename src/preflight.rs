@@ -4,10 +4,10 @@
 //! 但产出空流或残缺行，日志里只有心跳——这比直接报错危险得多。因此这里对每个
 //! 已知的致命开关做硬校验，对「不致命但会降低可观测性」的配置给 WARN。
 
-use crate::config::Config;
+use crate::config::{Config, TlsMode};
 use crate::source::conn::fetch_variables;
 use crate::source::metadata::{fetch_table_meta, fetch_tables_in_scope};
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use mysql_canal::TableMeta;
 use sqlx::mysql::MySqlPool;
 use sqlx::mysql::MySqlPoolOptions;
@@ -15,13 +15,32 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 pub async fn connect(config: &Config) -> Result<MySqlPool> {
-    let url = config.mysql_url()?;
+    let options = crate::source::conn::connect_options(config)?;
     let pool = MySqlPoolOptions::new()
         .max_connections(4)
         .acquire_timeout(Duration::from_secs(10))
-        .connect(&url)
-        .await?;
+        .connect_with(options)
+        .await
+        .with_context(|| {
+            format!(
+                "connect to MySQL (tls.mode = {:?}); if the server requires TLS, set \
+                 [tls] mode and ca_file in config.toml",
+                config.tls.mode
+            )
+        })?;
     Ok(pool)
+}
+
+/// 读取当前会话的加密套件。空字符串表示连接仍为明文。
+async fn fetch_ssl_cipher(pool: &MySqlPool) -> Result<String> {
+    let row = sqlx::query("SHOW SESSION STATUS LIKE 'Ssl_cipher'")
+        .fetch_optional(pool)
+        .await
+        .context("query Ssl_cipher status")?;
+    match row {
+        Some(row) => Ok(crate::source::conn::decode_opt_text(&row, 1)?.unwrap_or_default()),
+        None => Ok(String::new()),
+    }
 }
 
 fn var<'a>(vars: &'a HashMap<String, String>, key: &str) -> &'a str {
@@ -35,8 +54,10 @@ fn var<'a>(vars: &'a HashMap<String, String>, key: &str) -> &'a str {
 pub fn check_server_variables(
     vars: &HashMap<String, String>,
     expected_row_image: &str,
+    tls_mode: TlsMode,
 ) -> Result<Vec<String>> {
     let mut warnings = Vec::new();
+    let tls_enabled = tls_mode.enabled();
 
     let log_bin = if var(vars, "log_bin").is_empty() {
         "OFF"
@@ -97,18 +118,28 @@ pub fn check_server_variables(
         ));
     }
 
-    // 强制 TLS：binlog 连接走的是同一套传输，本构建未配置 TLS，会连不上。
-    if matches!(
+    // 强制 TLS：源库拒绝明文连接（error 3159）。只有配置了 TLS 才能通过。
+    let secure_transport = matches!(
         var(vars, "require_secure_transport")
             .to_ascii_uppercase()
             .as_str(),
         "ON" | "1" | "TRUE"
-    ) {
+    );
+    if secure_transport && !tls_enabled {
         bail!(
-            "require_secure_transport is ON but this build does not configure TLS for the \
-             replication connection; the binlog stream would be rejected (error 3159). \
-             Either disable require_secure_transport for the replication account or terminate \
-             TLS upstream."
+            "require_secure_transport is ON but [tls] mode is \"disabled\"; the replication \
+             connection would be rejected (error 3159). Set tls.mode = \"verify_identity\" \
+             (and tls.ca_file if the server uses a private CA) in config.toml."
+        );
+    }
+    // TLS 已配置时不该再提示「必须配置 TLS」，那只会制造噪音。
+    // 真正值得提醒的是 required 档位不校验证书：加密了，但不防中间人。
+    if secure_transport && tls_mode == TlsMode::Required {
+        warnings.push(
+            "require_secure_transport is ON and [tls] mode is \"required\": traffic is \
+             encrypted but the server certificate is not verified, so a man-in-the-middle \
+             can impersonate the source. Use \"verify_ca\" or \"verify_identity\" in production."
+                .to_string(),
         );
     }
 
@@ -132,7 +163,13 @@ pub async fn run_preflight(config: &Config, pool: &MySqlPool) -> Result<()> {
         crate::config::RowImage::Minimal => "MINIMAL",
         crate::config::RowImage::Full => "FULL",
     };
-    for warning in check_server_variables(&vars, expected)? {
+    // 配置了加密就必须真的加密：只看配置无法发现「证书路径被忽略、驱动退回明文」。
+    let cipher = fetch_ssl_cipher(pool).await?;
+    crate::source::tls::verify_handshake(&config.tls, &cipher)?;
+    if !cipher.is_empty() {
+        tracing::info!(target: "rill_cdc::preflight", cipher = %cipher, "connection is encrypted");
+    }
+    for warning in check_server_variables(&vars, expected, config.tls.mode)? {
         tracing::warn!(target: "rill_cdc::preflight", "{warning}");
     }
     if let Some(server_id) = vars.get("server_id")
@@ -222,7 +259,7 @@ mod tests {
 
     #[test]
     fn clean_source_passes_without_warnings() {
-        let warnings = check_server_variables(&baseline(), "FULL").unwrap();
+        let warnings = check_server_variables(&baseline(), "FULL", TlsMode::Disabled).unwrap();
         assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
     }
 
@@ -231,7 +268,9 @@ mod tests {
     fn transaction_compression_is_rejected() {
         let mut v = baseline();
         v.insert("binlog_transaction_compression".into(), "ON".into());
-        let err = check_server_variables(&v, "FULL").unwrap_err().to_string();
+        let err = check_server_variables(&v, "FULL", TlsMode::Disabled)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("binlog_transaction_compression"));
         assert!(err.contains("snapshot"));
     }
@@ -240,7 +279,9 @@ mod tests {
     fn partial_json_is_rejected() {
         let mut v = baseline();
         v.insert("binlog_row_value_options".into(), "PARTIAL_JSON".into());
-        let err = check_server_variables(&v, "FULL").unwrap_err().to_string();
+        let err = check_server_variables(&v, "FULL", TlsMode::Disabled)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("PARTIAL_JSON"));
     }
 
@@ -248,15 +289,48 @@ mod tests {
     fn require_secure_transport_is_rejected() {
         let mut v = baseline();
         v.insert("require_secure_transport".into(), "ON".into());
-        let err = check_server_variables(&v, "FULL").unwrap_err().to_string();
+        let err = check_server_variables(&v, "FULL", TlsMode::Disabled)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("3159"));
+        assert!(err.contains("tls.mode"));
+    }
+
+    /// 配了严格档位的 TLS 就不该有任何 require_secure_transport 相关提示：
+    /// 源库要求加密、客户端也验证了证书，这里没有任何遗留风险。
+    #[test]
+    fn require_secure_transport_is_silent_when_tls_verifies() {
+        let mut v = baseline();
+        v.insert("require_secure_transport".into(), "ON".into());
+        let warnings = check_server_variables(&v, "FULL", TlsMode::VerifyIdentity).unwrap();
+        assert!(
+            !warnings
+                .iter()
+                .any(|w| w.contains("require_secure_transport")),
+            "no TLS warning expected once certificates are verified, got {warnings:?}"
+        );
+    }
+
+    /// required 档位：流量加密了，但证书不校验，中间人可以冒充源库，必须提示。
+    #[test]
+    fn require_secure_transport_warns_when_cert_not_verified() {
+        let mut v = baseline();
+        v.insert("require_secure_transport".into(), "ON".into());
+        let warnings = check_server_variables(&v, "FULL", TlsMode::Required).unwrap();
+        let hit = warnings
+            .iter()
+            .find(|w| w.contains("require_secure_transport"))
+            .expect("expected a warning for unverified certificates");
+        assert!(hit.contains("man-in-the-middle"), "unexpected text: {hit}");
     }
 
     #[test]
     fn row_image_mismatch_is_rejected() {
         let mut v = baseline();
         v.insert("binlog_row_image".into(), "MINIMAL".into());
-        let err = check_server_variables(&v, "FULL").unwrap_err().to_string();
+        let err = check_server_variables(&v, "FULL", TlsMode::Disabled)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("binlog_row_image"));
     }
 
@@ -264,10 +338,10 @@ mod tests {
     fn log_bin_off_is_rejected() {
         let mut v = baseline();
         v.insert("log_bin".into(), "OFF".into());
-        assert!(check_server_variables(&v, "FULL").is_err());
+        assert!(check_server_variables(&v, "FULL", TlsMode::Disabled).is_err());
         // 变量缺失等价于 OFF（MariaDB/部分托管实例不返回该变量）。
         v.remove("log_bin");
-        assert!(check_server_variables(&v, "FULL").is_err());
+        assert!(check_server_variables(&v, "FULL", TlsMode::Disabled).is_err());
     }
 
     /// MINIMAL 元数据不致命，但必须留下可追溯的告警。
@@ -275,7 +349,7 @@ mod tests {
     fn minimal_row_metadata_warns() {
         let mut v = baseline();
         v.insert("binlog_row_metadata".into(), "MINIMAL".into());
-        let warnings = check_server_variables(&v, "FULL").unwrap();
+        let warnings = check_server_variables(&v, "FULL", TlsMode::Disabled).unwrap();
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("binlog_row_metadata"));
     }
@@ -284,7 +358,7 @@ mod tests {
     fn short_binlog_retention_warns() {
         let mut v = baseline();
         v.insert("binlog_expire_logs_seconds".into(), "3600".into());
-        let warnings = check_server_variables(&v, "FULL").unwrap();
+        let warnings = check_server_variables(&v, "FULL", TlsMode::Disabled).unwrap();
         assert!(
             warnings
                 .iter()

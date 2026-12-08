@@ -30,6 +30,12 @@ struct Counters {
     checkpoint_file: Mutex<String>,
     /// 最近一次事件的时间戳（Unix 秒）。lag 在 scrape 时动态计算，避免冻结。
     last_event_ts: AtomicI64,
+    /// 输出写入失败次数（磁盘满、配额超限等可恢复错误）。
+    output_write_errors_total: AtomicU64,
+    /// 输出写入重试次数。远大于 errors_total 说明磁盘长期没腾出空间。
+    output_write_retries_total: AtomicU64,
+    /// 1 表示当前正卡在写入重试上（位点停滞、进程仍存活）。
+    output_stalled: AtomicI64,
 }
 
 #[derive(Clone)]
@@ -109,6 +115,26 @@ impl Metrics {
             .store(unix_seconds, Ordering::Relaxed);
     }
 
+    /// 记录一次输出写失败。这类失败不会丢数据（事件仍在缓冲、位点未前进），
+    /// 但持续非零说明磁盘侧有问题，应与 `output_stalled` 一起告警。
+    pub fn inc_output_write_error(&self) {
+        self.counters
+            .output_write_errors_total
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn inc_output_write_retry(&self) {
+        self.counters
+            .output_write_retries_total
+            .fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn set_output_stalled(&self, stalled: bool) {
+        self.counters
+            .output_stalled
+            .store(i64::from(stalled), Ordering::Relaxed);
+    }
+
     /// 动态计算延迟：now - last_event_ts， clamp 到 >= 0（防止时钟回拨为负）。
     /// 尚未收到任何事件时返回 0，避免输出一个巨大的伪延迟。
     fn current_lag_seconds(&self) -> i64 {
@@ -160,6 +186,21 @@ impl Metrics {
             "rill_cdc_big_tx_spills_total",
             "Large transactions spilled to disk",
             c.big_tx_spills_total.load(Ordering::Relaxed),
+        ));
+        out.push_str(&Self::counter_line(
+            "rill_cdc_output_write_errors_total",
+            "Output write failures (disk full, quota exceeded)",
+            c.output_write_errors_total.load(Ordering::Relaxed),
+        ));
+        out.push_str(&Self::counter_line(
+            "rill_cdc_output_write_retries_total",
+            "Output write retry attempts",
+            c.output_write_retries_total.load(Ordering::Relaxed),
+        ));
+        out.push_str(&Self::gauge_line(
+            "rill_cdc_output_stalled",
+            "1 when the writer is blocked retrying a failed write (checkpoint is not advancing)",
+            c.output_stalled.load(Ordering::Relaxed),
         ));
         out.push_str(&Self::counter_line(
             "rill_cdc_rows_skipped_total",

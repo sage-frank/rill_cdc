@@ -35,7 +35,11 @@ struct Args {
 #[derive(Debug, Subcommand)]
 enum Command {
     Preflight,
-    Snapshot,
+    Snapshot {
+        /// 忽略 bootstrap 里记录的进度，从头重新导出（会生成新的 snapshot_id，下游会看到一批 event_id 不同的重复存量事件）。
+        #[arg(long)]
+        restart_snapshot: bool,
+    },
     Run {
         #[arg(long)]
         from_pos: Option<String>,
@@ -76,6 +80,8 @@ pub async fn run() -> Result<()> {
 
     let args = Args::parse();
     let config = Config::read(&args.config)?;
+    // 证书路径错误在连接前就要暴露，否则报出来的是难以定位的握手失败。
+    crate::source::tls::prepare(&config.tls)?;
     let pool = preflight::connect(&config).await?;
     let metrics = metrics::from_config(&config.metrics)?;
 
@@ -110,10 +116,10 @@ pub async fn run() -> Result<()> {
         Command::Preflight => {
             preflight::run_preflight(&config, &pool).await?;
         }
-        Command::Snapshot => {
+        Command::Snapshot { restart_snapshot } => {
             preflight::run_preflight(&config, &pool).await?;
-            let mut sink = sink::JsonlSink::open(&config.output)?;
-            snapshot::run_snapshot(&config, &mut sink).await?;
+            let mut sink = sink::JsonlSink::open(&config.output, metrics.as_ref().clone())?;
+            snapshot::run_snapshot(&config, &mut sink, restart_snapshot).await?;
         }
         Command::Run {
             from_pos,
@@ -150,8 +156,9 @@ pub async fn run() -> Result<()> {
                 && from_pos.is_none()
                 && gtid_target.is_none()
             {
-                let mut sink = sink::JsonlSink::open(&config.output)?;
-                snapshot::run_snapshot(&config, &mut sink).await?;
+                let mut sink = sink::JsonlSink::open(&config.output, metrics.as_ref().clone())?;
+                // 配置驱动的快照同样支持续传：中断后重启继续，而不是从头再导一遍。
+                snapshot::run_snapshot(&config, &mut sink, false).await?;
             }
 
             // GTID -> file/pos 映射（底层 crate 仅支持 COM_BINLOG_DUMP）。
@@ -237,7 +244,7 @@ pub async fn run() -> Result<()> {
                 gtid::save_gtid_state(&gtid_state, &config.gtid_file)?;
             }
 
-            let sink = sink::JsonlSink::open(&config.output)?;
+            let sink = sink::JsonlSink::open(&config.output, metrics.as_ref().clone())?;
             pipeline::run(&config, state, gtid_state, sink, &pool, once, stop, metrics).await?;
         }
     }

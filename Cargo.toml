@@ -2,7 +2,7 @@
 name = "rill_cdc"
 # 版本号是发布契约的一部分：改动代码必须同步升版本并写 CHANGELOG，
 # CI 的 version job 会拦截「改了代码但没升版本」的提交。规则见 docs/versioning.md。
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 # edition 2024 的 let-chains 语法在 1.88 稳定，代码中大量使用（见 ddl/ 与 pipeline/）。
 rust-version = "1.88"
@@ -23,12 +23,18 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 chrono = { version = "0.4", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
 base64 = "0.22"
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "mysql", "chrono", "json"] }
+url = "2"
+# tls-rustls-ring：sqlx 与 mysql 用的是两套独立连接实现，TLS feature 必须各开一份。
+# ring 后端不依赖 cmake/nasm，Windows 与 Linux 都能直接编过。
+# ca_file 留空时使用 webpki 内置的 Mozilla 根证书（不读系统 CA 库）。
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "mysql", "chrono", "json", "tls-rustls-ring"] }
 mysql-replication = "2.2.1"
 mysql-canal = "2.2.1"
 # 直接依赖用于提取 MySQL server 错误码（如 1236 = binlog purged），
 # 与 mysql-replication 共用同一版本，不引入新传递依赖。
-mysql = { version = "28", default-features = false, features = ["minimal-rust", "binlog"] }
+# rustls-tls-ring 是 TLS 支持的唯一来源：mysql 与 mysql-replication 共用同一份
+# 连接实现，feature 在这里统一开启，两个 crate 都会编译进 TLS 能力。
+mysql = { version = "28", default-features = false, features = ["minimal-rust", "binlog", "rustls-tls-ring"] }
 
 # 统一 lint 策略：本地 `cargo clippy` 与 CI 行为一致。
 [lints.rust]

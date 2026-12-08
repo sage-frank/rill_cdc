@@ -32,6 +32,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+/// 建立 binlog 流。
+///
+/// 连接与订阅拆成两步：连接参数（含 TLS）由 [`crate::source::conn::connect_binlog`]
+/// 统一构造，这里只负责把连接交给 `mysql-replication` 的订阅构造器。
+fn open_stream<M: mysql_replication::events::BinlogMode>(
+    config: &Config,
+    subscription: mysql_replication::stream::ReplicationConfig,
+) -> Result<ReplicationStream<M>> {
+    let conn = crate::source::conn::connect_binlog(config)?;
+    ReplicationStream::<M>::from_connection(conn, subscription)
+        .map_err(|e| anyhow::Error::new(e).context("open binlog stream"))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn run_blocking(
     config: Config,
@@ -53,9 +66,6 @@ pub(crate) fn run_blocking(
         crate::config::RowImage::Minimal => RowImageMode::Minimal,
         crate::config::RowImage::Full => RowImageMode::Full,
     };
-    let connection = replication
-        .connection_config()
-        .map_err(|e| anyhow::anyhow!("replication config: {e}"))?;
 
     let mut current_file = state.file.clone();
     let mut current_gtid: Option<String> = gtid_state.last_gtid.clone();
@@ -88,16 +98,17 @@ pub(crate) fn run_blocking(
                     .replication_config(&state.file, state.position)
                     .map_err(|e| anyhow::anyhow!("replication position: {e}"))?;
                 subscription.non_blocking = once;
-                let mut stream = match ReplicationStream::<$mode>::connect(
-                    &connection,
-                    subscription.clone(),
-                ) {
+                let mut stream = match open_stream::<$mode>(&config, subscription.clone()) {
                     Ok(stream) => stream,
                     Err(e) => {
                         // purge 是致命错误：位点已不存在，重连永远不会成功。
                         // 立即停止并给出重建快照的引导，避免无限退避。
-                        if is_binlog_purged(&e) {
-                            return Err(purged_position_error(&state.file, state.position, &e));
+                        if is_binlog_purged(e.as_ref()) {
+                            return Err(purged_position_error(
+                                &state.file,
+                                state.position,
+                                e.as_ref(),
+                            ));
                         }
                         metrics.inc_reconnect();
                         tracing::warn!(

@@ -24,6 +24,15 @@ file = "out/events.jsonl"
 flush = "per_tx"                  # per_tx（推荐，保证事务原子可见）/ per_event
 sync_data = false                 # true 则每批 flush 后 fsync，更安全但更慢
 max_size_mb = 512                 # 单文件上限，超过后轮转为 events.jsonl.1、.2 ...
+retry_on_write_error = true       # 磁盘满时退避重试并保持存活（位点不前进，事件不丢）
+write_retry_max_backoff_secs = 60 # 重试退避上限；腾出空间后自动继续
+
+# 连接加密。默认关闭；源库开了 require_secure_transport 时必须配置。
+[tls]
+mode = "disabled"                 # disabled / required / verify_ca / verify_identity
+ca_file = ""                      # CA 证书路径（PEM）；verify_* 留空则用内置根证书
+cert_file = ""                    # 客户端证书（PEM），双向认证时与 key_file 一起给
+key_file = ""                     # 客户端私钥（PEM）
 
 [start]
 mode = "saved"                    # saved / end / manual / gtid
@@ -41,6 +50,11 @@ heartbeat_secs = 30             # 空闲心跳日志间隔，0 关闭
 [metrics]
 enabled = false                 # 开启后暴露 http://127.0.0.1:9098/metrics
 listen = "127.0.0.1:9098"
+
+# 开启 TLS 的典型配置（云上 MySQL 通常强制加密）：
+# [tls]
+# mode = "verify_identity"        # 校验证书链 + 主机名；用 IP 直连时改用 verify_ca
+# ca_file = "/etc/mysql/ca.pem"   # 自签 CA 时必须指定，否则用系统根证书
 
 # 只同步指定表时，把 [selection] 改成下面这段：
 # [selection]

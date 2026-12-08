@@ -17,6 +17,8 @@ pub struct Config {
     pub start: StartConfig,
     pub runtime: RuntimeConfig,
     pub metrics: MetricsConfig,
+    #[serde(default)]
+    pub tls: TlsConfig,
 }
 
 impl Default for Config {
@@ -34,6 +36,7 @@ impl Default for Config {
             start: StartConfig::default(),
             runtime: RuntimeConfig::default(),
             metrics: MetricsConfig::default(),
+            tls: TlsConfig::default(),
         }
     }
 }
@@ -78,6 +81,22 @@ impl Config {
         }
         if self.runtime.max_pending_events == 0 || self.runtime.max_pending_bytes == 0 {
             bail!("runtime.max_pending_events and max_pending_bytes must be greater than zero");
+        }
+        if self.output.write_retry_max_backoff_secs == 0 {
+            bail!("output.write_retry_max_backoff_secs must be greater than zero");
+        }
+        // 客户端证书与私钥必须成对出现，只配一半会在 TLS 握手时才失败。
+        let has_cert = !self.tls.cert_file.is_empty();
+        let has_key = !self.tls.key_file.is_empty();
+        if has_cert != has_key {
+            bail!("tls.cert_file and tls.key_file must be provided together");
+        }
+        if self.tls.enabled() && self.tls.mode != TlsMode::Required && self.tls.ca_file.is_empty() {
+            tracing::warn!(
+                target: "rill_cdc::config",
+                mode = ?self.tls.mode,
+                "tls.ca_file is empty; falling back to built-in root certificates"
+            );
         }
         Ok(())
     }
@@ -240,6 +259,21 @@ pub struct OutputConfig {
     /// 精确字节阈值，优先于 max_size_mb；0 表示按 max_size_mb。
     #[serde(default)]
     pub max_size_bytes: u64,
+    /// 写失败（磁盘满、配额超限等可恢复错误）时退避重试并保持进程存活。
+    /// false 则立即退出，依赖外部 supervisor 重启后从位点重放。
+    #[serde(default = "default_true")]
+    pub retry_on_write_error: bool,
+    /// 写重试的最大退避秒数；退避从 1s 起步翻倍到该上限，磁盘腾出空间后自动继续。
+    #[serde(default = "default_write_retry_backoff")]
+    pub write_retry_max_backoff_secs: u64,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_write_retry_backoff() -> u64 {
+    60
 }
 
 impl Default for OutputConfig {
@@ -250,6 +284,8 @@ impl Default for OutputConfig {
             sync_data: false,
             max_size_mb: 512,
             max_size_bytes: 0,
+            retry_on_write_error: true,
+            write_retry_max_backoff_secs: 60,
         }
     }
 }
@@ -260,6 +296,48 @@ pub enum FlushPolicy {
     #[default]
     PerTx,
     PerEvent,
+}
+
+/// 连接加密配置。默认关闭，保持与早期版本一致的行为。
+///
+/// `verified-ca` 只校验证书链、不校验主机名，适合用 IP 直连或证书 CN 与地址不一致的
+/// 场景；能校验主机名时应当用 `verify_identity`，它能拦住 DNS 劫持。
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct TlsConfig {
+    pub mode: TlsMode,
+    /// CA 证书路径（PEM）。`verify_ca` / `verify_identity` 未提供时使用内置根证书。
+    pub ca_file: String,
+    /// 客户端证书路径（PEM），双向认证（mTLS）时与 `key_file` 一起提供。
+    pub cert_file: String,
+    /// 客户端私钥路径（PEM）。
+    pub key_file: String,
+}
+
+impl TlsConfig {
+    pub fn enabled(&self) -> bool {
+        self.mode != TlsMode::Disabled
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TlsMode {
+    /// 明文连接（默认）。
+    #[default]
+    Disabled,
+    /// 强制加密，但不校验证书链——能防窃听，不能防中间人。
+    Required,
+    /// 校验证书链，跳过主机名校验。
+    VerifyCa,
+    /// 校验证书链与主机名（推荐用于生产）。
+    VerifyIdentity,
+}
+
+impl TlsMode {
+    pub fn enabled(&self) -> bool {
+        !matches!(self, TlsMode::Disabled)
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]

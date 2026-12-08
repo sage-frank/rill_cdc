@@ -4,6 +4,7 @@ use anyhow::{Context, Result};
 use mysql_canal::engine::checkpoint::State;
 use mysql_canal::{ColumnMeta, TableMeta};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::Path;
 use uuid::Uuid;
 
@@ -14,6 +15,45 @@ pub struct BootstrapState {
     pub watermark_file: String,
     pub watermark_pos: u64,
     pub tables: Vec<String>,
+    /// 每张表的导出进度，键为 `schema.table`。旧版本文件没有该字段，反序列化为空。
+    #[serde(default)]
+    pub progress: BTreeMap<String, TableProgress>,
+}
+
+/// 单表 keystream 分页的断点。
+///
+/// `last_pk` 是最后一条已落盘行的主键，续传时作为 `WHERE pk > ?` 的游标。
+/// 它必须与事件写入保持先后关系：先写事件、再更新进度，崩溃时最多重复导出一页，
+/// 反向顺序则可能漏行。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TableProgress {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_pk: Option<String>,
+    #[serde(default)]
+    pub rows: u64,
+    #[serde(default)]
+    pub done: bool,
+}
+
+impl BootstrapState {
+    /// 所有表都导出完毕。空表列表不算完成，避免「选中的表全被跳过」被误判。
+    pub fn is_complete(&self) -> bool {
+        !self.tables.is_empty()
+            && self
+                .tables
+                .iter()
+                .all(|t| self.progress.get(t).is_some_and(|p| p.done))
+    }
+
+    pub fn progress_of(&self, table: &str) -> TableProgress {
+        self.progress.get(table).cloned().unwrap_or_default()
+    }
+}
+
+/// `schema.table` → 两段。表名里可能包含点号，因此从右侧切分。
+pub fn split_table_key(key: &str) -> Option<(String, String)> {
+    key.rsplit_once('.')
+        .map(|(schema, table)| (schema.to_string(), table.to_string()))
 }
 
 pub fn load_state(path: &str) -> Result<Option<State>> {

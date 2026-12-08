@@ -8,6 +8,47 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-08
+
+补齐三项生产环境必需能力：加密连接、快照断点续传、输出磁盘写满。均为向后兼容的新增，
+默认行为不变（TLS 默认关闭、写失败默认重试）。
+
+### 新增
+
+- **TLS 连接**：新增 `[tls]` 段，`mode` 支持 `disabled` / `required` / `verify_ca` /
+  `verify_identity`，可配 `ca_file` 与客户端证书（mTLS，`cert_file` + `key_file`）。
+  sqlx 查询与 binlog 流由同一份配置决定，不会出现「查询加密、复制明文」的割裂状态。
+  `preflight` 读取会话 `Ssl_cipher`，配置了加密但实际走明文时直接失败。
+- **快照断点续传**：bootstrap 文件记录每表进度（`last_pk` / `rows` / `done`），
+  每 20 页或每 5 秒落盘一次。进程中断后重启自动从主键游标续做，已完成的表不再重导。
+  续传沿用**原来的 watermark** 作为增量起点，宁可重复不漏；`--restart-snapshot` 可强制重来。
+- **输出写满重试**：写失败时把文件截断回上一个完整行边界（避免 `write_all` 写出的半行
+  污染 JSONL），再按指数退避重试，进程存活、位点不前进，磁盘腾出空间后自动继续。
+  `output.retry_on_write_error = false` 可退回立即失败。
+- 新指标 `rill_cdc_output_write_errors_total`、`rill_cdc_output_write_retries_total`、
+  `rill_cdc_output_stalled`（1 表示位点停滞但进程存活）。
+
+### 变更
+
+- binlog 连接改为自行构造 `mysql::Conn` 再交给 `ReplicationStream::from_connection`：
+  上游 `ConnectionConfig` 只能表达「给一个 CA 路径」，无法表达「加密但不校验证书」
+  与客户端证书。超时与 `max_allowed_packet` 保持与上游一致。
+- `JsonlSink` 去掉 `BufWriter`，改为显式缓冲：失败时缓冲内容可原样重写，
+  而 `BufWriter` 在 drop 时会把未落盘的数据静默丢弃。
+- `preflight` 对 `require_secure_transport` 的处理从「一律阻断」改为「未配置 TLS 才阻断」。
+- 新增依赖 `url`（sqlx 已有传递依赖，不增加编译成本）；`sqlx` 开启 `tls-rustls-ring`、
+  `mysql` 开启 `rustls-tls-ring`——两者是独立的连接实现，TLS feature 必须各开一份，
+  否则运行时报「SQLx was built without TLS support enabled」。
+
+### 已知限制
+
+- **MySQL 自动生成的证书不能用于证书校验。** 那套 `ca.pem` / `server-cert.pem` 没有
+  subjectAltName，rustls 0.23 返回 `NotValidForNameContext`，而 sqlx 0.8 的免主机名校验器
+  只认 `NotValidForName`，因此 `verify_ca` 也会失败。要么换成带 SAN 的证书，
+  要么把该源库降到 `mode = "required"`。
+- `ca_file` 留空时使用内置的 Mozilla 根证书（`webpki-roots`），**不读系统信任库**；
+  企业内网自建 CA 必须显式给 `ca_file`。
+
 ## [0.2.0] - 2026-12-08
 
 事件契约有破坏性变更，与 `0.1.0` 的输出**不可混用**，升级需重跑 `snapshot`。
@@ -52,6 +93,7 @@
   事务缓冲超限自动 spill 到磁盘。
 - Prometheus 文本端点（`/metrics`）与 `events.jsonl` 按大小轮转。
 
-[Unreleased]: https://github.com/sage-frank/rill_cdc/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/sage-frank/rill_cdc/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/sage-frank/rill_cdc/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/sage-frank/rill_cdc/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/sage-frank/rill_cdc/releases/tag/v0.1.0
